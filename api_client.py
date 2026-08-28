@@ -7,18 +7,23 @@ Auteur : JOUINI Mohamed Wael
 import json
 import urllib.parse
 from qgis.PyQt.QtCore import pyqtSignal, QThread, QUrl
-from qgis.core import QgsMessageLog, QgsBlockingNetworkRequest
+from qgis.core import Qgis, QgsMessageLog, QgsBlockingNetworkRequest
 from qgis.PyQt.QtNetwork import QNetworkRequest
+
+# Cross-version compatibility helpers
+Qgis_Info = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Info', 0)
+Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
 
 def safe_urlopen(url_str, timeout=10000):
     if not url_str.startswith('https://'):
         raise ValueError("Seul le protocole HTTPS est autorisé.")
     req = QgsBlockingNetworkRequest()
     request = QNetworkRequest(QUrl(url_str))
-    request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, 'Mozilla/5.0 (QGIS GeoBan France)')
+    request.setRawHeader(b'User-Agent', b'Mozilla/5.0 (QGIS GeoBan France)')
     # Block until request completes
     err = req.get(request, forceRefresh=True)
-    if err != QgsBlockingNetworkRequest.ErrorCode.NoError:
+    no_error = getattr(getattr(QgsBlockingNetworkRequest, 'ErrorCode', QgsBlockingNetworkRequest), 'NoError', 0)
+    if err != no_error:
         raise Exception(f"Erreur réseau: {req.errorMessage()}")
     reply = req.reply()
     return reply.content().data().decode('utf-8')
@@ -121,7 +126,7 @@ class ReverseGeocodingThread(QThread):
             if features:
                 result['ban'] = features[0]
         except Exception as err_ban:
-            QgsMessageLog.logMessage(f"Recherche BAN: {str(err_ban)}", "GeoBan France", QgsMessageLog.INFO)
+            QgsMessageLog.logMessage(f"Recherche BAN: {str(err_ban)}", "GeoBan France", Qgis_Info)
 
         # 2. Query APICarto Cadastre Reverse Geocoding API by geometry point
         try:
@@ -133,7 +138,7 @@ class ReverseGeocodingThread(QThread):
             if features_cad:
                 result['cadastre'] = features_cad[0]
         except Exception as err_cad:
-            QgsMessageLog.logMessage(f"Recherche Cadastre: {str(err_cad)}", "GeoBan France", QgsMessageLog.INFO)
+            QgsMessageLog.logMessage(f"Recherche Cadastre: {str(err_cad)}", "GeoBan France", Qgis_Info)
 
         if result['ban'] or result['cadastre']:
             self.finished.emit(result)

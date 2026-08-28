@@ -17,6 +17,7 @@ from qgis.PyQt.QtWidgets import (
 from qgis.PyQt.QtCore import Qt, QTimer, QObject, pyqtProperty, QPropertyAnimation, QRectF, QPointF, QSettings, QUrl, QVariant, QStringListModel
 from qgis.PyQt.QtGui import QColor, QIcon, QDesktopServices, QCursor
 from qgis.core import (
+    Qgis,
     QgsPointXY, QgsCoordinateReferenceSystem, QgsCoordinateTransform,
     QgsProject, QgsGeometry, QgsRectangle, QgsWkbTypes,
     QgsVectorLayer, QgsFeature, QgsField, QgsRasterLayer, QgsApplication, QgsBookmark, QgsReferencedRectangle,
@@ -26,6 +27,21 @@ from qgis.core import (
 )
 from qgis.gui import QgsRubberBand, QgsVertexMarker, QgsMapCanvasItem, QgsProjectionSelectionWidget
 from osgeo import ogr
+
+# Qt5 / Qt6 cross-compatibility helpers
+Qt_UserRole = getattr(getattr(Qt, 'ItemDataRole', Qt), 'UserRole', 32)
+Qt_Horizontal = getattr(getattr(Qt, 'Orientation', Qt), 'Horizontal', 1)
+Qt_CaseInsensitive = getattr(getattr(Qt, 'CaseSensitivity', Qt), 'CaseInsensitive', 0)
+Qt_MatchContains = getattr(getattr(Qt, 'MatchFlag', Qt), 'MatchContains', 1)
+Qt_AlignVCenter = getattr(getattr(Qt, 'AlignmentFlag', Qt), 'AlignVCenter', 0x0080)
+Qt_AlignLeft = getattr(getattr(Qt, 'AlignmentFlag', Qt), 'AlignLeft', 0x0001)
+Qt_CrossCursor = getattr(getattr(Qt, 'CursorShape', Qt), 'CrossCursor', 2)
+
+# QGIS Message Level compatibility helpers
+Qgis_Info = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Info', 0)
+Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
+Qgis_Critical = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Critical', 2)
+Qgis_Success = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Success', 3)
 
 from .api_client import BANSearchThread, CadastreSearchThread
 
@@ -77,7 +93,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.colorCombo.setCurrentText(settings.value("geoban/marker_color", "Rouge", type=str))
         self.colorCombo.currentTextChanged.connect(self.on_color_changed)
         
-        self.opacitySlider = QSlider(Qt.Orientation.Horizontal)
+        self.opacitySlider = QSlider(Qt_Horizontal)
         self.opacitySlider.setRange(0, 100)
         self.opacitySlider.setValue(settings.value("geoban/polygon_opacity", 50, type=int))
         self.opacitySlider.valueChanged.connect(self.on_color_changed)
@@ -452,8 +468,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
     def setup_autocomplete(self):
         self.lieu_dit_model = QStringListModel(self)
         self.lieu_dit_completer = QCompleter(self.lieu_dit_model, self)
-        self.lieu_dit_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.lieu_dit_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.lieu_dit_completer.setCaseSensitivity(Qt_CaseInsensitive)
+        self.lieu_dit_completer.setFilterMode(Qt_MatchContains)
         if hasattr(self, 'lieuDitLineEdit'):
             self.lieuDitLineEdit.setCompleter(self.lieu_dit_completer)
             self.lieu_dit_suggest_timer = QTimer(self)
@@ -464,8 +480,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self.addr_model = QStringListModel(self)
         self.addr_completer = QCompleter(self.addr_model, self)
-        self.addr_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.addr_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self.addr_completer.setCaseSensitivity(Qt_CaseInsensitive)
+        self.addr_completer.setFilterMode(Qt_MatchContains)
         if hasattr(self, 'searchLineEdit'):
             self.searchLineEdit.setCompleter(self.addr_completer)
             self.addr_suggest_timer = QTimer(self)
@@ -477,8 +493,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if hasattr(self, 'cadastreAddressLineEdit'):
             self.cadastre_addr_model = QStringListModel(self)
             self.cadastre_addr_completer = QCompleter(self.cadastre_addr_model, self)
-            self.cadastre_addr_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-            self.cadastre_addr_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+            self.cadastre_addr_completer.setCaseSensitivity(Qt_CaseInsensitive)
+            self.cadastre_addr_completer.setFilterMode(Qt_MatchContains)
             self.cadastreAddressLineEdit.setCompleter(self.cadastre_addr_completer)
             self.cadastre_suggest_timer = QTimer(self)
             self.cadastre_suggest_timer.setSingleShot(True)
@@ -562,7 +578,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.cadastre_addr_model.setStringList(suggestions)
 
     def on_suggestion_error(self, err_msg):
-        QgsMessageLog.logMessage(f"Suggestion autocomplétion: {err_msg}", "GeoBan France", QgsMessageLog.INFO)
+        QgsMessageLog.logMessage(f"Suggestion autocomplétion: {err_msg}", "GeoBan France", Qgis_Info)
 
     def on_cadastre_mode_changed(self, index):
         if index == 0:
@@ -641,7 +657,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                 type_badge = "🏛️ [Commune] "
 
             item = QListWidgetItem(f"{type_badge}{label} ({context})")
-            item.setData(Qt.ItemDataRole.UserRole, feature)
+            item.setData(Qt_UserRole, feature)
             self.resultsListWidget.addItem(item)
             
     def perform_search_cadastre(self):
@@ -693,11 +709,11 @@ class RechercheDialog(QDialog, FORM_CLASS):
         for feature in features:
             label = feature.get('properties', {}).get('label', 'Sans label')
             item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, feature)
+            item.setData(Qt_UserRole, feature)
             self.cadastreAddressListWidget.addItem(item)
             
     def on_cadastre_address_selected(self, item):
-        feature = item.data(Qt.ItemDataRole.UserRole)
+        feature = item.data(Qt_UserRole)
         if not feature: return
         
         geom = feature.get('geometry', {})
@@ -753,7 +769,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                 texte += f" - {contenance} m²"
                 
             item = QListWidgetItem(texte)
-            item.setData(Qt.ItemDataRole.UserRole, feature)
+            item.setData(Qt_UserRole, feature)
             self.cadastreListWidget.addItem(item)
             count_added += 1
 
@@ -794,7 +810,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
     def on_selection_changed(self):
         selected = self.get_selected_items()
-        has_selection = bool(selected and selected[0].data(Qt.ItemDataRole.UserRole))
+        has_selection = bool(selected and selected[0].data(Qt_UserRole))
         
         self.zoomButton.setEnabled(has_selection)
         self.exportLayerButton.setEnabled(has_selection)
@@ -811,7 +827,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         
         # Update Geometry Stats
         if has_selection and len(selected) == 1:
-            geom_dict = selected[0].data(Qt.ItemDataRole.UserRole).get('geometry', {})
+            geom_dict = selected[0].data(Qt_UserRole).get('geometry', {})
             ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
             if ogr_geom:
                 qgs_geom = QgsGeometry.fromWkt(ogr_geom.ExportToWkt())
@@ -837,7 +853,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         
         # Details Label
         if has_selection and len(selected) == 1:
-            props = selected[0].data(Qt.ItemDataRole.UserRole).get('properties', {})
+            props = selected[0].data(Qt_UserRole).get('properties', {})
             contenance = props.get('contenance', None)
             if contenance:
                 self.detailsLabel.setText(f"Détails : Contenance de {contenance} m²")
@@ -900,7 +916,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             item = selected_items[0]
             if self.historyListWidget.count() == 0 or self.historyListWidget.item(0).text() != item.text():
                 new_item = QListWidgetItem(item.text())
-                new_item.setData(Qt.ItemDataRole.UserRole, item.data(Qt.ItemDataRole.UserRole))
+                new_item.setData(Qt_UserRole, item.data(Qt_UserRole))
                 self.historyListWidget.insertItem(0, new_item)
                 if self.historyListWidget.count() > 20:
                     self.historyListWidget.takeItem(20)
@@ -922,7 +938,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         has_polygons = False
         
         for item in selected_items:
-            feature = item.data(Qt.ItemDataRole.UserRole)
+            feature = item.data(Qt_UserRole)
             if not feature:
                 continue
                 
@@ -1034,7 +1050,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             layer_name = "Sélection GeoBan"
             
         # Determine geometry type from the first item
-        feature_data = selected[0].data(Qt.ItemDataRole.UserRole)
+        feature_data = selected[0].data(Qt_UserRole)
         geom_dict = feature_data.get('geometry', {})
         ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
         if not ogr_geom:
@@ -1051,7 +1067,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         
         features_to_add = []
         for item in selected:
-            feat_data = item.data(Qt.ItemDataRole.UserRole)
+            feat_data = item.data(Qt_UserRole)
             if not feat_data:
                 continue
             geom_dict = feat_data.get('geometry', {})
@@ -1081,7 +1097,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             
         coords_list = []
         for item in selected:
-            geom_dict = item.data(Qt.ItemDataRole.UserRole).get('geometry', {})
+            geom_dict = item.data(Qt_UserRole).get('geometry', {})
             ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
             if ogr_geom:
                 qgs_geom = QgsGeometry.fromWkt(ogr_geom.ExportToWkt())
@@ -1094,7 +1110,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                         centroid = qgs_geom.centroid().asPoint()
                         coords_list.append(f"{centroid.x()}, {centroid.y()}")
                 except Exception as err:
-                    QgsMessageLog.logMessage(f"Erreur calcul coordonnées: {str(err)}", "GeoBan France", QgsMessageLog.INFO)
+                    QgsMessageLog.logMessage(f"Erreur calcul coordonnées: {str(err)}", "GeoBan France", Qgis_Info)
                     
         text_to_copy = "\n".join(coords_list)
         QApplication.clipboard().setText(text_to_copy)
@@ -1107,7 +1123,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             
         keys = set()
         for item in selected:
-            keys.update(item.data(Qt.ItemDataRole.UserRole).get('properties', {}).keys())
+            keys.update(item.data(Qt_UserRole).get('properties', {}).keys())
         keys = list(keys)
 
         filepath, _ = QFileDialog.getSaveFileName(self, "Exporter en CSV", "", "CSV Files (*.csv)")
@@ -1118,7 +1134,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                     writer = csv.writer(f)
                     writer.writerow(["ID", "Label", "Longitude", "Latitude"] + keys)
                     for item in selected:
-                        feature = item.data(Qt.ItemDataRole.UserRole)
+                        feature = item.data(Qt_UserRole)
                         feat_id = feature.get('properties', {}).get('id', '')
                         label = feature.get('properties', {}).get('label', 'Inconnu')
                         geom = feature.get('geometry', {})
@@ -1155,7 +1171,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                     if len(coords) >= 2:
                         return coords[1], coords[0] # lat, lon
         except Exception as e:
-            QgsMessageLog.logMessage(f"Auto-snap Street View: {e}", "GeoBan France", QgsMessageLog.INFO)
+            QgsMessageLog.logMessage(f"Auto-snap Street View: {e}", "GeoBan France", Qgis_Info)
         return lat, lon
 
     def open_street_view(self):
@@ -1163,7 +1179,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if not selected:
             return
             
-        feature_data = selected[0].data(Qt.ItemDataRole.UserRole)
+        feature_data = selected[0].data(Qt_UserRole)
         geom_dict = feature_data.get('geometry', {})
         
         # Fallback to feature coordinates
@@ -1320,7 +1336,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if not selected:
             return
             
-        feature_data = selected[0].data(Qt.ItemDataRole.UserRole)
+        feature_data = selected[0].data(Qt_UserRole)
         geom = feature_data.get('geometry', {})
         ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom))
         if ogr_geom:
@@ -1335,7 +1351,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if not selected:
             return
             
-        feature_data = selected[0].data(Qt.ItemDataRole.UserRole)
+        feature_data = selected[0].data(Qt_UserRole)
         geojson_str = json.dumps(feature_data, indent=2, ensure_ascii=False)
         QApplication.clipboard().setText(geojson_str)
         self.iface.messageBar().pushMessage("Copié", "GeoJSON copié dans le presse-papiers.", level=0, duration=2)
@@ -1384,7 +1400,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         
         features_to_add = []
         for item in selected:
-            geom_dict = item.data(Qt.ItemDataRole.UserRole).get('geometry', {})
+            geom_dict = item.data(Qt_UserRole).get('geometry', {})
             ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
             if ogr_geom:
                 qgs_geom = QgsGeometry.fromWkt(ogr_geom.ExportToWkt())
@@ -1397,7 +1413,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                         f.setAttributes([item.text(), dist])
                         features_to_add.append(f)
                 except Exception as err:
-                    QgsMessageLog.logMessage(f"Erreur création buffer: {str(err)}", "GeoBan France", QgsMessageLog.INFO)
+                    QgsMessageLog.logMessage(f"Erreur création buffer: {str(err)}", "GeoBan France", Qgis_Info)
                     
         if features_to_add:
             pr.addFeatures(features_to_add)
@@ -1416,7 +1432,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if filepath:
             from qgis.core import QgsVectorFileWriter, QgsCoordinateTransformContext
             
-            geom_type = "Polygon" if selected[0].data(Qt.ItemDataRole.UserRole).get('geometry', {}).get('type') in ('Polygon', 'MultiPolygon') else "Point"
+            geom_type = "Polygon" if selected[0].data(Qt_UserRole).get('geometry', {}).get('type') in ('Polygon', 'MultiPolygon') else "Point"
             temp_layer = QgsVectorLayer(f"{geom_type}?crs=EPSG:4326", "temp", "memory")
             pr = temp_layer.dataProvider()
             pr.addAttributes([QgsField("Label", QVariant.String)])
@@ -1424,7 +1440,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             
             features_to_add = []
             for item in selected:
-                geom_dict = item.data(Qt.ItemDataRole.UserRole).get('geometry', {})
+                geom_dict = item.data(Qt_UserRole).get('geometry', {})
                 ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
                 if ogr_geom:
                     qgs_geom = QgsGeometry.fromWkt(ogr_geom.ExportToWkt())
@@ -1457,7 +1473,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         for layer_item in old_layers:
             project.removeMapLayer(layer_item)
 
-        feature_data = selected[0].data(Qt.ItemDataRole.UserRole)
+        feature_data = selected[0].data(Qt_UserRole)
         geom_dict = feature_data.get('geometry', {})
         ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
         if ogr_geom:
@@ -1472,7 +1488,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             
             features_to_add = []
             for item in selected:
-                feat_data = item.data(Qt.ItemDataRole.UserRole)
+                feat_data = item.data(Qt_UserRole)
                 if not feat_data: continue
                 g_dict = feat_data.get('geometry', {})
                 og = ogr.CreateGeometryFromJson(json.dumps(g_dict))
@@ -1534,8 +1550,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
         title_item.setText("Extrait Cartographique - " + selected[0].text())
         from qgis.PyQt.QtGui import QFont
         title_item.setFont(QFont("Arial", 14, QFont.Weight.Bold))
-        title_item.setVAlign(Qt.AlignmentFlag.AlignVCenter)
-        title_item.setHAlign(Qt.AlignmentFlag.AlignLeft)
+        title_item.setVAlign(Qt_AlignVCenter)
+        title_item.setHAlign(Qt_AlignLeft)
         title_item.attemptMove(QgsLayoutPoint(10, 8, QgsUnitTypes.LayoutUnit.LayoutMillimeters))
         title_item.attemptResize(QgsLayoutSize(277, 18, QgsUnitTypes.LayoutUnit.LayoutMillimeters))
         layout.addLayoutItem(title_item)
@@ -1641,7 +1657,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             QMessageBox.warning(self, "Erreur", "Veuillez sélectionner un élément.")
             return
             
-        geom_dict = selected[0].data(Qt.ItemDataRole.UserRole).get('geometry', {})
+        geom_dict = selected[0].data(Qt_UserRole).get('geometry', {})
         ogr_geom = ogr.CreateGeometryFromJson(json.dumps(geom_dict))
         if not ogr_geom: return
         
@@ -1816,7 +1832,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             if counts[' '] > 0:
                 return ' '
         except Exception as err:
-            QgsMessageLog.logMessage(f"GeoBan France - Détection séparateur: {err}", "GeoBan France")
+            QgsMessageLog.logMessage(f"GeoBan France - Détection séparateur: {err}", "GeoBan France", Qgis_Info)
         return ';'
 
     def get_selected_delimiter_char(self, filepath):
@@ -1907,7 +1923,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                             except ValueError:
                                 continue
         except Exception as err:
-            QgsMessageLog.logMessage(f"GeoBan France - Détection SCR: {err}", "GeoBan France")
+            QgsMessageLog.logMessage(f"GeoBan France - Détection SCR: {err}", "GeoBan France", Qgis_Info)
 
         if not x_vals or not y_vals:
             return "UNKNOWN"
@@ -2154,7 +2170,7 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
         super().__init__(canvas)
         self.canvas = canvas
         self.dialog = dialog
-        self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+        self.setCursor(QCursor(Qt_CrossCursor))
 
     def canvasReleaseEvent(self, e):
         point_map = self.toMapCoordinates(e.pos())
@@ -2166,7 +2182,7 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
         try:
             point_wgs84 = transform.transform(point_map)
         except Exception as err:
-            QgsMessageLog.logMessage(f"Erreur transformation point: {str(err)}", "GeoBan France", QgsMessageLog.INFO)
+            QgsMessageLog.logMessage(f"Erreur transformation point: {str(err)}", "GeoBan France", Qgis_Info)
             return
             
         lon, lat = point_wgs84.x(), point_wgs84.y()
@@ -2241,7 +2257,7 @@ class DialogStreetViewDirectTool(QgsMapToolEmitPoint):
         super().__init__(canvas)
         self.canvas = canvas
         self.dialog = dialog
-        self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+        self.setCursor(QCursor(Qt_CrossCursor))
 
     def canvasReleaseEvent(self, e):
         point_map = self.toMapCoordinates(e.pos())
@@ -2253,7 +2269,7 @@ class DialogStreetViewDirectTool(QgsMapToolEmitPoint):
         try:
             point_wgs84 = transform.transform(point_map)
         except Exception as err:
-            QgsMessageLog.logMessage(f"Erreur transformation point Street View: {str(err)}", "GeoBan France", QgsMessageLog.INFO)
+            QgsMessageLog.logMessage(f"Erreur transformation point Street View: {str(err)}", "GeoBan France", Qgis_Info)
             return
             
         lon, lat = point_wgs84.x(), point_wgs84.y()

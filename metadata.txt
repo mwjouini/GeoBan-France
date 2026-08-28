@@ -3,7 +3,7 @@ name=GeoBan France
 qgisMinimumVersion=3.0
 qgisMaximumVersion=4.99
 description=Search French addresses (BAN) and IGN cadastral parcels with GIS tools and A4 print layout.
-version=1.2
+version=1.3
 author=JOUINI Mohamed Wael
 email=mohamed.wael.jouini@gmail.com
 about=GeoBan France is a powerful QGIS plugin enabling instant search for French addresses via the National Address Database (BAN) and cadastral parcels via IGN APICarto. Features include buffer creation, spatial selection, A4 landscape print layout with dynamic scalebar, spatial bookmarks, multi-format exports (CSV, KML, memory layer) and interactive reverse geocoding on the map.
@@ -15,11 +15,19 @@ category=Vector
 icon=icon.png
 experimental=False
 deprecated=False
-changelog=Version 1.2 :
+changelog=Version 1.3 :
+ - Correction de l'erreur AttributeError QgsMessageLog.INFO / Qgis.MessageLevel.Info lors de l'autocomplétion et du géocodage inverse
+ - Rétrocompatibilité universelle assurée pour toutes les versions de QGIS 3.x, QGIS 4.x et environnements Qt5/Qt6/PySide6
+ - Optimisation de la gestion des erreurs réseau bloquantes et des requêtes REST (BAN, IGN APICarto)
+ - Amélioration de l'outil d'identification et géocodage inverse interactif sur le canevas QGIS
+ - Synchronisation et stabilité accrues du filtre Locator BAN et de la recherche cadastrale
+
+Version 1.2 :
  - Nouvel onglet Import CSV / Excel : géocodage en lot de fichiers avec mapping des colonnes et création de couches vectorielles
  - Nouvel onglet Coordonnées : recherche par coordonnées (Lambert 93 / WGS84) et géocodage inverse interactif sur la carte
  - Outil Google Street View : repérage interactif sur le canevas QGIS avec ouverture directe dans le navigateur
  - Filtre BAN par type de lieu : filtrage ciblé (Adresses avec numéro, Lieux-dits / Hameaux, Rues / Voies, Communes)
  - Recherche Cadastre IGN avancée : détection automatique des lettres de section (ex: ZB) et filtrage précis des parcelles
  - Compatibilité PySide6 / Qt6 & QGIS 3 / 4 : mise en conformité complète des énumérations et stabilité du plugin
+
 

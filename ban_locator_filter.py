@@ -7,7 +7,20 @@ Auteur : JOUINI Mohamed Wael
 import json
 import urllib.request
 import urllib.parse
-from qgis.core import QgsLocatorFilter, QgsLocatorResult, QgsPointXY, QgsCoordinateTransform, QgsMessageLog, QgsProject, QgsCoordinateReferenceSystem
+from qgis.core import (
+    Qgis,
+    QgsLocatorFilter,
+    QgsLocatorResult,
+    QgsPointXY,
+    QgsCoordinateTransform,
+    QgsMessageLog,
+    QgsProject,
+    QgsCoordinateReferenceSystem
+)
+
+# Cross-version compatibility helpers
+Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
+LocatorFlagFast = getattr(getattr(QgsLocatorFilter, 'Flag', QgsLocatorFilter), 'FlagFast', getattr(QgsLocatorFilter, 'FlagFast', 1))
 
 def safe_urlopen(req, timeout=10):
     url_str = req.full_url if hasattr(req, 'full_url') else str(req)
@@ -33,7 +46,7 @@ class BanLocatorFilter(QgsLocatorFilter):
         return "Adresses BAN (France)"
 
     def flags(self):
-        return QgsLocatorFilter.Flag.FlagFast
+        return LocatorFlagFast
 
     def fetchResults(self, search, context, feedback):
         if len(search) < 3:
@@ -68,7 +81,7 @@ class BanLocatorFilter(QgsLocatorFilter):
                     }
                     self.resultFetched.emit(result)
         except Exception as e:
-            QgsMessageLog.logMessage(f"Erreur Locator BAN: {str(e)}", "GeoBan France", QgsMessageLog.WARNING)
+            QgsMessageLog.logMessage(f"Erreur Locator BAN: {str(e)}", "GeoBan France", Qgis_Warning)
 
     def triggerResult(self, result):
         data = result.userData
