@@ -7,6 +7,7 @@ Licence : GNU GPL v2.0 or later
 
 import csv
 import datetime
+import io
 import json
 import math
 import os
@@ -23,10 +24,14 @@ from qgis.PyQt.QtCore import (
     QStringListModel,
     QTimer,
     QUrl,
-    QVariant,
     Qt,
     pyqtProperty,
 )
+
+try:
+    from qgis.PyQt.QtCore import QVariant
+except ImportError:
+    QVariant = None
 from qgis.PyQt.QtGui import QColor, QCursor, QDesktopServices, QFont, QIcon, QPainter
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -129,7 +134,6 @@ Qt_MatchContains = getattr(getattr(Qt, 'MatchFlag', Qt), 'MatchContains', 1)
 Qt_AlignVCenter = getattr(getattr(Qt, 'AlignmentFlag', Qt), 'AlignVCenter', 0x0080)
 Qt_AlignLeft = getattr(getattr(Qt, 'AlignmentFlag', Qt), 'AlignLeft', 0x0001)
 Qt_CrossCursor = getattr(getattr(Qt, 'CursorShape', Qt), 'CrossCursor', 2)
-Qt_WaitCursor = getattr(getattr(Qt, 'CursorShape', Qt), 'WaitCursor', 3)
 Qt_PlainText = getattr(getattr(Qt, 'TextFormat', Qt), 'PlainText', 0)
 Qt_NoItemFlags = getattr(getattr(Qt, 'ItemFlag', Qt), 'NoItemFlags', 0)
 
@@ -156,7 +160,6 @@ WriterError_NoError = getattr(getattr(QgsVectorFileWriter, 'WriterError', QgsVec
 
 Qgis_Info = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Info', 0)
 Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
-Qgis_Critical = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Critical', 2)
 Qgis_Success = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Success', 3)
 
 COLOR_MAP = {
@@ -169,24 +172,46 @@ COLOR_MAP = {
 FORM_CLASS, _ = uic.loadUiType(os.path.join(os.path.dirname(__file__), 'recherche_dialog_base.ui'))
 
 
+def _detect_qmetatype_field_support():
+    if QMetaType is None or not hasattr(QMetaType, 'Type'):
+        return False
+    try:
+        QgsField("_probe", QMetaType.Type.QString)
+        return True
+    except TypeError:
+        return False
+
+
+_USE_QMETATYPE_FIELD = _detect_qmetatype_field_support()
+
+
+def _read_plugin_version():
+    meta_path = os.path.join(os.path.dirname(__file__), 'metadata.txt')
+    try:
+        with open(meta_path, 'r', encoding='utf-8') as fh:
+            for line in fh:
+                if line.startswith('version='):
+                    return line.split('=', 1)[1].strip()
+    except OSError as exc:
+        QgsMessageLog.logMessage(f"GeoBan France - Lecture version metadata : {exc}", "GeoBan France", Qgis_Info)
+    return "1.4.0"
+
+
 def make_qgs_field(name, kind='string'):
     """Crée un QgsField compatible QGIS 3.x (Qt5) et QGIS 4.x (Qt6) sans avertissement."""
-    if QMetaType is not None and hasattr(QMetaType, 'Type'):
+    if _USE_QMETATYPE_FIELD:
         mapping = {
             'string': QMetaType.Type.QString,
             'int': QMetaType.Type.Int,
             'double': QMetaType.Type.Double,
         }
-        try:
-            return QgsField(name, mapping.get(kind, QMetaType.Type.QString))
-        except TypeError as exc:
-            QgsMessageLog.logMessage(f"GeoBan France - Repli QVariant pour {name} : {exc}", "GeoBan France", Qgis_Info)
+        return QgsField(name, mapping.get(kind, QMetaType.Type.QString))
     vmap = {
-        'string': getattr(QVariant, 'String', 10),
-        'int': getattr(QVariant, 'Int', 2),
-        'double': getattr(QVariant, 'Double', 6),
+        'string': getattr(QVariant, 'String', 10) if QVariant is not None else 10,
+        'int': getattr(QVariant, 'Int', 2) if QVariant is not None else 2,
+        'double': getattr(QVariant, 'Double', 6) if QVariant is not None else 6,
     }
-    return QgsField(name, vmap.get(kind, getattr(QVariant, 'String', 10)))
+    return QgsField(name, vmap.get(kind, 10))
 
 
 def color_from_name(name):
@@ -215,11 +240,16 @@ def geojson_to_qgs_geometry(geom_dict):
 
 def clean_numeric_str(raw):
     """Nettoie une chaîne numérique française ou anglaise (espaces insécables, virgule décimale)."""
-    text = str(raw if raw is not None else '').strip().replace(' ', '').replace('\xa0', '')
+    text = (
+        str(raw if raw is not None else '')
+        .strip()
+        .replace(' ', '')
+        .replace('\xa0', '')
+        .replace('\u202f', '')
+    )
     if ',' in text and '.' not in text:
         text = text.replace(',', '.')
     elif ',' in text and '.' in text:
-        # Supprime un éventuel séparateur de milliers
         if text.rfind(',') < text.rfind('.'):
             text = text.replace(',', '')
         else:
@@ -234,12 +264,15 @@ def sanitize_csv_cell(value):
     text = str(value)
     if not text:
         return ''
-    if text[0] in ('=', '+', '-', '@', '\t', '\r'):
+    stripped = text.lstrip(' \t\r\n')
+    if stripped and stripped[0] in ('=', '+', '-', '@'):
         try:
-            float(text)
+            float(stripped)
             return text
         except ValueError:
             return "'" + text
+    if text[0] in ('\t', '\r'):
+        return "'" + text
     return text
 
 
@@ -256,26 +289,25 @@ def read_csv_lines_auto_encoding(filepath):
 
 
 def detect_csv_delimiter_from_text(text):
-    """Détecte le séparateur CSV le plus cohérent sur plusieurs lignes."""
+    """Détecte le séparateur CSV le plus cohérent sur plusieurs lignes (hors espace libre)."""
     lines = [ln for ln in text.splitlines()[:15] if ln.strip()]
     if not lines:
         return ';'
 
-    candidates = [';', ',', '\t', '|', ' ']
+    candidates = [';', ',', '\t', '|']
     best_delim = ';'
     best_score = -1
 
     for delim in candidates:
         counts = []
         try:
-            reader = csv.reader(lines, delimiter=delim)
+            reader = csv.reader(io.StringIO("\n".join(lines)), delimiter=delim)
             for row in reader:
                 counts.append(len(row))
         except Exception:
             continue
         if not counts or max(counts) <= 1:
             continue
-        # Privilégier la régularité du nombre de colonnes sur toutes les lignes
         consistent = 1 if len(set(counts)) == 1 else 0
         score = (consistent * 1000) + min(counts) * 10 + (1 if delim in (';', ',', '\t') else 0)
         if score > best_score:
@@ -305,8 +337,8 @@ def metric_crs_for_wgs84_point(lon, lat):
     # Saint-Pierre-et-Miquelon
     if -56.6 <= lon <= -56.0 and 46.7 <= lat <= 47.2:
         return QgsCoordinateReferenceSystem("EPSG:4467")
-    # Repli UTM automatique WGS84
-    zone = int((lon + 180.0) / 6.0) + 1
+    # Repli UTM automatique WGS84 (zone bornée [1, 60])
+    zone = max(1, min(60, int((lon + 180.0) / 6.0) + 1))
     epsg_code = (32600 if lat >= 0 else 32700) + zone
     return QgsCoordinateReferenceSystem(f"EPSG:{epsg_code}")
 
@@ -616,7 +648,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self.importColAddrLabel = QLabel("Colonne d'adresse :")
         self.importColAddr = QComboBox()
-        self.importColPostalLabel = QLabel("Colonne code postal (optionnel) :")
+        self.importColPostalLabel = QLabel("Colonne code postal / commune (optionnel) :")
         self.importColPostal = QComboBox()
         self.importColAddrLabel.setVisible(False)
         self.importColAddr.setVisible(False)
@@ -626,6 +658,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.importCrsLabel = QLabel("Système de coordonnées :")
         self.importCrsSelector = QgsProjectionSelectionWidget()
         self.importCrsSelector.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        self.importCrsSelector.setToolTip("Système de coordonnées de référence (SCR) des colonnes X et Y du fichier.")
 
         self.importCrsStatusLabel = QLabel("Système non vérifié")
         self.importCrsStatusLabel.setStyleSheet("color: #666666; font-style: italic;")
@@ -674,7 +707,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.identifier_tab = QWidget()
         self.identifier_layout = QVBoxLayout(self.identifier_tab)
 
-        self.activateIdentifierButton = QPushButton("1. Activer l'outil d'identification (clic carte)")
+        self.activateIdentifierButton = QPushButton("Activer l'outil d'identification (clic carte)")
         self.activateIdentifierButton.setCheckable(True)
         self.activateIdentifierButton.setToolTip("Cliquez ensuite sur la carte pour identifier l'adresse et la parcelle cadastrale.")
         self.activateIdentifierButton.clicked.connect(self.toggle_identifier_tool)
@@ -686,7 +719,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         )
         self.streetViewCoverageButton.clicked.connect(self.toggle_street_view_layer)
 
-        self.activateStreetViewToolButton = QPushButton("2. Outil clic direct Street View (pointer sur la carte)")
+        self.activateStreetViewToolButton = QPushButton("Outil clic direct Street View (pointer sur la carte)")
         self.activateStreetViewToolButton.setCheckable(True)
         self.activateStreetViewToolButton.setToolTip("Cliquez sur une voie de la carte pour ouvrir Google Street View.")
         self.activateStreetViewToolButton.clicked.connect(self.toggle_street_view_tool)
@@ -699,7 +732,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self.identifierPanoramaxButton = QPushButton("Ouvrir Panoramax (libre IGN/OSM)")
         self.identifierPanoramaxButton.setEnabled(False)
-        self.identifierPanoramaxButton.setToolTip("Ouvre la visionneuse ouverte Panoramax sur le dernier point identifié.")
+        self.identifierPanoramaxButton.setToolTip("Ouvre la visionneuse libre Panoramax (IGN/OSM) sur le dernier point identifié.")
         self.identifierPanoramaxButton.clicked.connect(self.identifier_open_panoramax)
 
         id_actions_row.addWidget(self.identifierStreetViewButton)
@@ -725,6 +758,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         hist_header = QHBoxLayout()
         hist_label = QLabel("Dernières adresses et parcelles consultées :")
         self.clearHistoryButton = QPushButton("Vider l'historique")
+        self.clearHistoryButton.setToolTip("Supprime toutes les entrées de l'historique de session.")
         self.clearHistoryButton.clicked.connect(self.clear_history)
         hist_header.addWidget(hist_label)
         hist_header.addStretch()
@@ -732,6 +766,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self.historyListWidget = QListWidget()
         self.historyListWidget.setSelectionMode(SelectionMode_Extended)
+        self.historyListWidget.setToolTip("Double-cliquez pour zoomer à nouveau sur un élément consulté.")
 
         self.history_layout.addLayout(hist_header)
         self.history_layout.addWidget(self.historyListWidget)
@@ -745,6 +780,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self.anim_checkbox = QCheckBox("Activer les animations (repère et polygone)")
         self.anim_checkbox.setChecked(self.animations_enabled)
+        self.anim_checkbox.setToolTip("Active ou désactive les animations visuelles des repères sur la carte.")
         self.anim_checkbox.toggled.connect(self.toggle_animations)
         self.settings_layout.addWidget(self.anim_checkbox)
 
@@ -753,26 +789,35 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.colorCombo = QComboBox()
         self.colorCombo.addItems(["Rouge", "Bleu", "Vert", "Noir"])
         self.colorCombo.setCurrentText(settings.value("geoban/marker_color", "Rouge", type=str))
+        self.colorCombo.setToolTip("Couleur des marqueurs et bordures de polygones.")
         self.colorCombo.currentTextChanged.connect(self.on_color_changed)
 
+        opacity_row = QHBoxLayout()
         self.opacitySlider = QSlider(Qt_Horizontal)
         self.opacitySlider.setRange(0, 100)
         self.opacitySlider.setValue(self.polygon_opacity)
+        self.opacitySlider.setToolTip("Opacité de remplissage des parcelles surlignées sur la carte.")
+        self.opacityValueLabel = QLabel(f"{self.polygon_opacity} %")
         self.opacitySlider.valueChanged.connect(self.on_color_changed)
+        opacity_row.addWidget(self.opacitySlider)
+        opacity_row.addWidget(self.opacityValueLabel)
 
         self.zoomSpinBox = QSpinBox()
         self.zoomSpinBox.setRange(100, 100000)
         self.zoomSpinBox.setSingleStep(500)
+        self.zoomSpinBox.setPrefix("1 / ")
         self.zoomSpinBox.setValue(self.zoom_level)
+        self.zoomSpinBox.setToolTip("Dénominateur de l'échelle cible lors du zoom sur une adresse.")
         self.zoomSpinBox.valueChanged.connect(self.on_zoom_changed)
 
         self.projSelector = QgsProjectionSelectionWidget()
         self.projSelector.setCrs(self.iface.mapCanvas().mapSettings().destinationCrs())
+        self.projSelector.setToolTip("Système de coordonnées utilisé pour la copie de coordonnées et les zones tampons.")
 
         self.settings_form.addRow("Couleur du repère :", self.colorCombo)
-        self.settings_form.addRow("Opacité des polygones (%) :", self.opacitySlider)
-        self.settings_form.addRow("Échelle de zoom par défaut : 1/", self.zoomSpinBox)
-        self.settings_form.addRow("Système de projection (SCR) :", self.projSelector)
+        self.settings_form.addRow("Opacité des polygones :", opacity_row)
+        self.settings_form.addRow("Échelle de zoom par défaut :", self.zoomSpinBox)
+        self.settings_form.addRow("Système de coordonnées (SCR) :", self.projSelector)
 
         self.settings_layout.addLayout(self.settings_form)
         self.settings_layout.addStretch()
@@ -784,26 +829,30 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.help_tab = QWidget()
         self.help_layout = QVBoxLayout(self.help_tab)
 
+        version_str = _read_plugin_version()
         help_text = QTextEdit()
         help_text.setReadOnly(True)
         help_text.setPlainText(
-            "GeoBan France — Aide rapide (v1.4.0)\n"
+            f"GeoBan France — Aide rapide (v{version_str})\n"
             "=====================================\n\n"
             "1. Recherche BAN (Adresse)\n"
             "   - Saisissez au moins 3 caractères (adresse, rue, lieu-dit ou commune).\n"
-            "   - Affinez si besoin par type, code postal ou code INSEE.\n"
-            "   - Utilisez la barre globale QGIS Locator avec le préfixe : ban <adresse>.\n\n"
+            "   - Affinez par lieu-dit/hameau, type, code postal ou code INSEE.\n"
+            "   - Barre globale QGIS Locator : saisissez « ban <adresse> ».\n\n"
             "2. IGN (Cadastre)\n"
-            "   - Mode Identifiant : saisissez le code INSEE (ex. 75101, 2A004, 97105),\n"
-            "     puis Section et Numéro (optionnels). Les arrondissements de Paris,\n"
-            "     Lyon et Marseille sont automatiquement convertis pour APICarto.\n"
+            "   - Mode Identifiant : code INSEE (ex. 75101, 2A004, 97105), préfixe,\n"
+            "     section et numéro (optionnels). Paris/Lyon/Marseille gérés automatiquement.\n"
             "   - Modes Adresse / Lieu-dit : saisissez un nom puis cliquez sur un résultat.\n\n"
-            "3. Import CSV / Excel\n"
-            "   - Mode X/Y : importe des fichiers CSV (UTF-8, UTF-8 BOM, CP1252) ou Excel.\n"
-            "   - Mode Géocodage en lot : géocode une colonne d'adresse via la Géoplateforme IGN.\n\n"
-            "4. Identifier, Street View et Panoramax\n"
-            "   - Cliquez sur la carte pour obtenir l'adresse et la parcelle sous le pointeur.\n"
-            "   - Panoramax (IGN / OSM) offre une alternative libre et ouverte à Google Street View.\n"
+            "3. Outils SIG & Exports\n"
+            "   - Mesures métriques (métropole et DROM-COM), zone tampon, sélection spatiale,\n"
+            "     signet spatial QGIS et mise en page A4 paysage.\n"
+            "   - Exports : Couche mémoire, CSV (UTF-8 BOM), KML, GeoJSON et coordonnées.\n\n"
+            "4. Coordonnées & Import CSV / Excel\n"
+            "   - Placement et conversion de SCR (détection WGS 84 / Lambert 93 et inversion).\n"
+            "   - Import X/Y (CSV UTF-8/CP1252, Excel multi-feuilles) et géocodage en lot.\n\n"
+            "5. Identifier, Panoramax, Street View & Historique\n"
+            "   - Clic carte combiné (adresse BAN + parcelle IGN) et historique de session.\n"
+            "   - Panoramax (IGN / OSM) offre une alternative libre à Google Street View.\n"
             "   - Note : la couche de tuiles Street View utilise un flux tiers non officiel.\n\n"
             "Auteur : JOUINI Mohamed Wael (mohamed.wael.jouini@gmail.com)\n"
             "Dépôt : https://github.com/mwjouini/GeoBan-France\n"
@@ -833,7 +882,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.copyGeoJsonButton = QPushButton("Copier GeoJSON")
         self.exportCsvButton = QPushButton("Exporter CSV")
         self.exportKmlButton = QPushButton("Exporter KML")
-        self.exportLayerButton = QPushButton("Créer couche")
+        self.exportLayerButton = QPushButton("Créer la couche")
 
         self.copyCoordsButton.setToolTip("Copie les coordonnées dans le SCR choisi dans Paramètres.")
         self.copyGeoJsonButton.setToolTip("Copie la géométrie et les attributs GeoJSON dans le presse-papiers.")
@@ -912,6 +961,20 @@ class RechercheDialog(QDialog, FORM_CLASS):
             idx = parent_lay.indexOf(self.searchLineEdit)
             if idx != -1:
                 parent_lay.insertWidget(idx + 1, self.banTypeCombo)
+                self.setTabOrder(self.searchLineEdit, self.banTypeCombo)
+                self.setTabOrder(self.banTypeCombo, self.searchButton)
+
+        self.setTabOrder(self.cadastreListWidget, self.toggleVisibilityCheckbox)
+        self.setTabOrder(self.toggleVisibilityCheckbox, self.copyGeoJsonButton)
+        self.setTabOrder(self.copyGeoJsonButton, self.copyCoordsButton)
+        self.setTabOrder(self.copyCoordsButton, self.exportCsvButton)
+        self.setTabOrder(self.exportCsvButton, self.exportKmlButton)
+        self.setTabOrder(self.exportKmlButton, self.exportLayerButton)
+        self.setTabOrder(self.exportLayerButton, self.streetViewButton)
+        self.setTabOrder(self.streetViewButton, self.panoramaxButton)
+        self.setTabOrder(self.panoramaxButton, self.itineraryButton)
+        self.setTabOrder(self.itineraryButton, self.zoomButton)
+        self.setTabOrder(self.zoomButton, self.closeButton)
 
         # Connexions BAN
         self.searchButton.clicked.connect(self.perform_search_ban)
@@ -1106,16 +1169,19 @@ class RechercheDialog(QDialog, FORM_CLASS):
             self.cadastreIdWidget.setVisible(True)
             self.cadastreAddressWidget.setVisible(False)
             self.searchCadastreButton.setText("Rechercher la parcelle")
+            self.searchCadastreButton.setToolTip("Interroger le service cadastral APICarto de l'IGN.")
         elif index == 1:
             self.cadastreIdWidget.setVisible(False)
             self.cadastreAddressWidget.setVisible(True)
-            self.cadastreAddressLineEdit.setPlaceholderText("Saisissez une adresse puis cliquez sur un résultat...")
+            self.cadastreAddressLineEdit.setPlaceholderText("Saisissez une adresse puis cliquez sur un résultat ci-dessous...")
             self.searchCadastreButton.setText("Rechercher les adresses correspondantes")
+            self.searchCadastreButton.setToolTip("Rechercher l'adresse via la Géoplateforme / BAN puis localiser la parcelle au clic.")
         elif index == 2:
             self.cadastreIdWidget.setVisible(False)
             self.cadastreAddressWidget.setVisible(True)
-            self.cadastreAddressLineEdit.setPlaceholderText("Saisissez un lieu-dit ou hameau puis cliquez sur un résultat...")
+            self.cadastreAddressLineEdit.setPlaceholderText("Saisissez un lieu-dit ou hameau puis cliquez sur un résultat ci-dessous...")
             self.searchCadastreButton.setText("Rechercher les lieux-dits correspondants")
+            self.searchCadastreButton.setToolTip("Rechercher le lieu-dit via la Géoplateforme / BAN puis localiser la parcelle au clic.")
 
     def perform_search_ban(self):
         query = self.searchLineEdit.text().strip()
@@ -1127,10 +1193,13 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         if not query and lieu_dit:
             query = lieu_dit
-            search_type = 'locality'
+            if search_type is None:
+                search_type = 'locality'
         elif not query and not lieu_dit:
+            self.resultsListWidget.clear()
+            self._add_status_item(self.resultsListWidget, "Saisissez une adresse ou un lieu-dit (3 caractères minimum).")
             return
-        elif query and lieu_dit and search_type is None:
+        elif query and lieu_dit:
             query = f"{query} {lieu_dit}"
 
         if len(query) < 3:
@@ -1140,6 +1209,14 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         postcode = self.postcodeLineEdit.text().strip() or None
         citycode = self.citycodeLineEdit.text().strip() or None
+        if postcode and (not postcode.isdigit() or len(postcode) != 5):
+            self.resultsListWidget.clear()
+            self._add_status_item(self.resultsListWidget, "Code postal incomplet : saisissez 5 chiffres (ex. 75001).")
+            return
+        if citycode and len(citycode) < 5:
+            self.resultsListWidget.clear()
+            self._add_status_item(self.resultsListWidget, "Code INSEE commune incomplet : saisissez 5 caractères (ex. 75056).")
+            return
 
         self.searchButton.setEnabled(False)
         self.searchButton.setText("Recherche en cours...")
@@ -1186,9 +1263,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         section = self.sectionLineEdit.text().strip().upper()
         numero = self.numeroLineEdit.text().strip()
 
-        if not insee:
-            return
-        if len(insee) < 5:
+        if not insee or len(insee) < 5:
             self.cadastreListWidget.clear()
             self._add_status_item(self.cadastreListWidget, "Saisissez un code INSEE complet (5 caractères, ex. 75101 ou 2A004).")
             return
@@ -1215,8 +1290,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         query = self.cadastreAddressLineEdit.text().strip()
         if len(query) < 3:
             self.cadastreAddressListWidget.clear()
-            if query:
-                self._add_status_item(self.cadastreAddressListWidget, "Saisissez au moins 3 caractères.")
+            self._add_status_item(self.cadastreAddressListWidget, "Saisissez au moins 3 caractères.")
             return
 
         mode_idx = self.cadastreSearchModeCombo.currentIndex()
@@ -1311,7 +1385,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                 id_parcelle = "Parcelle sans identifiant"
 
             contenance = props.get('contenance', '')
-            texte = f"Parcelle {id_parcelle} (Sec. {section}, N° {numero})"
+            texte = f"Parcelle {id_parcelle} (Sec. {section}, n° {numero})"
             if contenance:
                 texte += f" - {contenance} m²"
 
@@ -1327,13 +1401,17 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.searchButton.setEnabled(True)
         self.searchButton.setText("Rechercher")
         self.resultsListWidget.clear()
-        QMessageBox.warning(self, "Erreur de recherche BAN", f"La recherche d'adresse a échoué :\n{error_msg}")
+        self._add_status_item(self.resultsListWidget, f"Erreur : {error_msg}")
+        if self.iface and self.iface.messageBar():
+            self.iface.messageBar().pushMessage("Recherche BAN", error_msg, level=Qgis_Warning, duration=4)
 
     def on_cadastre_error(self, error_msg):
         self.searchCadastreButton.setEnabled(True)
         self.on_cadastre_mode_changed(self.cadastreSearchModeCombo.currentIndex())
         self.cadastreListWidget.clear()
-        QMessageBox.warning(self, "Erreur de recherche cadastrale", f"La requête cadastrale a échoué :\n{error_msg}")
+        self._add_status_item(self.cadastreListWidget, f"Erreur : {error_msg}")
+        if self.iface and self.iface.messageBar():
+            self.iface.messageBar().pushMessage("Recherche cadastrale", error_msg, level=Qgis_Warning, duration=4)
 
     # ------------------------------------------------------------------
     # Sélection courante et statistiques géométriques
@@ -1348,9 +1426,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         }
 
         if current_widget in mapping:
-            selected = [it for it in mapping[current_widget].selectedItems() if it.data(Qt_UserRole)]
-            if selected:
-                return selected
+            return [it for it in mapping[current_widget].selectedItems() if it.data(Qt_UserRole)]
 
         ordered_lists = [self._last_search_list, self.resultsListWidget, self.cadastreListWidget, self.historyListWidget]
         seen = set()
@@ -1410,6 +1486,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
                     self.geomStatsLabel.setText(
                         f"Surface : {area_m2:,.1f} m² ({ha:,.2f} ha) | Périmètre : {perimeter_m:,.1f} m".replace(',', ' ')
                     )
+        elif len(selected) > 1:
+            self.geomStatsLabel.setText(f"{len(selected)} entités sélectionnées (mesures individuelles disponibles pour une sélection simple).")
         else:
             self.geomStatsLabel.setText("Sélectionnez une adresse ou une parcelle pour afficher ses mesures.")
 
@@ -1417,7 +1495,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
             props = selected[0].data(Qt_UserRole).get('properties', {})
             contenance = props.get('contenance')
             if contenance:
-                self.detailsLabel.setText(f"Détails : contenance cadastrale de {contenance} m²")
+                parcel_id = props.get('id') or props.get('idu') or selected[0].text()
+                self.detailsLabel.setText(f"Détails : {parcel_id} — contenance cadastrale de {contenance} m²")
             else:
                 self.detailsLabel.setText(f"Détails : {selected[0].text()}")
         elif len(selected) > 1:
@@ -1464,7 +1543,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             QgsMessageLog.logMessage(f"GeoBan France - Retrait item scène : {err}", "GeoBan France", Qgis_Info)
         try:
             item.hide()
-            if hasattr(item, 'deleteLater'):
+            if isinstance(item, QObject):
                 item.deleteLater()
         except RuntimeError as err:
             QgsMessageLog.logMessage(f"GeoBan France - Libération item : {err}", "GeoBan France", Qgis_Info)
@@ -1642,6 +1721,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
         opacity = self.opacitySlider.value()
         settings.setValue("geoban/polygon_opacity", opacity)
         self.polygon_opacity = opacity
+        if hasattr(self, 'opacityValueLabel'):
+            self.opacityValueLabel.setText(f"{opacity} %")
         self.marker_color = color_from_name(color_name)
         alpha_val = int((self.polygon_opacity / 100.0) * 255)
 
@@ -1665,13 +1746,16 @@ class RechercheDialog(QDialog, FORM_CLASS):
             alpha_color.setAlpha(alpha_val)
             rb.setFillColor(alpha_color)
 
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+
     # ------------------------------------------------------------------
     # Exports, presse-papiers et vues immersives
     # ------------------------------------------------------------------
 
     def _build_features_by_geom_kind(self, selected):
-        """Regroupe les géométries valides par type (Point / Line / Polygon) pour éviter toute perte mixte."""
-        groups = {'Point': [], 'LineString': [], 'Polygon': []}
+        """Regroupe les géométries valides par type (Point / LineString / MultiPolygon) pour éviter toute perte mixte."""
+        groups = {'Point': [], 'LineString': [], 'MultiPolygon': []}
         for item in selected:
             feat_data = item.data(Qt_UserRole)
             if not feat_data:
@@ -1684,7 +1768,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             elif qgs_geom.type() == GeomType_Line:
                 groups['LineString'].append((item, qgs_geom))
             else:
-                groups['Polygon'].append((item, qgs_geom))
+                groups['MultiPolygon'].append((item, qgs_geom))
         return {k: v for k, v in groups.items() if v}
 
     def export_to_layer(self):
@@ -1800,7 +1884,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         try:
             with open(filepath, mode='w', newline='', encoding='utf-8-sig') as fh:
                 writer = csv.writer(fh, delimiter=';')
-                writer.writerow(["ID", "Label", "Longitude", "Latitude"] + keys)
+                writer.writerow(["ID", "Label", "Longitude", "Latitude"] + [sanitize_csv_cell(k) for k in keys])
                 for item, feature in valid_items:
                     props = feature.get('properties', {})
                     feat_id = props.get('id') or props.get('idu') or ''
@@ -1840,47 +1924,44 @@ class RechercheDialog(QDialog, FORM_CLASS):
             QMessageBox.warning(self, "Export KML", "Aucune géométrie valide à exporter.")
             return
 
-        # KML accepte un MultiGeometry/couche mixte si nécessaire ; on exporte par type si mixte
-        first_kind, first_items = next(iter(grouped.items()))
-        if len(grouped) > 1:
-            # Préférer tous les éléments en polygon/point ou informer l'utilisateur
-            all_items = [pair for pairs in grouped.values() for pair in pairs]
-            temp_layer = QgsVectorLayer("Polygon?crs=EPSG:4326", "temp_kml", "memory")
-            items_to_write = [(it, gm.buffer(0.00001, 4) if gm.type() != GeomType_Polygon else gm) for it, gm in all_items]
-        else:
-            temp_layer = QgsVectorLayer(f"{first_kind}?crs=EPSG:4326", "temp_kml", "memory")
-            items_to_write = first_items
-
-        pr = temp_layer.dataProvider()
-        pr.addAttributes([make_qgs_field("Label", 'string')])
-        temp_layer.updateFields()
-
-        features_to_add = []
-        for item, qgs_geom in items_to_write:
-            feat = QgsFeature()
-            feat.setGeometry(qgs_geom)
-            feat.setAttributes([item.text()])
-            features_to_add.append(feat)
-        pr.addFeatures(features_to_add)
-
-        options = QgsVectorFileWriter.SaveVectorOptions()
-        options.driverName = "KML"
         transform_ctx = QgsProject.instance().transformContext() if QgsProject.instance() else QgsCoordinateTransformContext()
-        if hasattr(QgsVectorFileWriter, 'writeAsVectorFormatV3'):
-            res = QgsVectorFileWriter.writeAsVectorFormatV3(temp_layer, filepath, transform_ctx, options)
-            err, err_msg = res[0], res[1]
-        else:
-            err, err_msg = QgsVectorFileWriter.writeAsVectorFormatV2(temp_layer, filepath, transform_ctx, options)
+        base_no_ext, ext = os.path.splitext(filepath)
+        ext = ext or ".kml"
 
-        if err == WriterError_NoError:
-            self.iface.messageBar().pushMessage(
-                "Export KML réussi",
-                f"Fichier KML généré : {os.path.basename(filepath)}",
-                level=Qgis_Success,
-                duration=4,
-            )
-        else:
-            QMessageBox.warning(self, "Erreur d'export KML", f"Impossible de générer le fichier KML :\n{err_msg}")
+        exported_files = []
+        for idx, (gtype, items_geoms) in enumerate(grouped.items()):
+            target_path = filepath if len(grouped) == 1 else f"{base_no_ext}_{gtype.lower()}{ext}"
+            temp_layer = QgsVectorLayer(f"{gtype}?crs=EPSG:4326", "temp_kml", "memory")
+            pr = temp_layer.dataProvider()
+            pr.addAttributes([make_qgs_field("Label", 'string')])
+            temp_layer.updateFields()
+
+            features_to_add = []
+            for item, qgs_geom in items_geoms:
+                feat = QgsFeature()
+                feat.setGeometry(qgs_geom)
+                feat.setAttributes([item.text()])
+                features_to_add.append(feat)
+            pr.addFeatures(features_to_add)
+
+            options = QgsVectorFileWriter.SaveVectorOptions()
+            options.driverName = "KML"
+            options.datasourceOptions = ["NameField=Label"]
+            if hasattr(QgsVectorFileWriter, 'writeAsVectorFormatV3'):
+                res = QgsVectorFileWriter.writeAsVectorFormatV3(temp_layer, target_path, transform_ctx, options)
+                err, err_msg = res[0], res[1]
+            else:
+                err, err_msg = QgsVectorFileWriter.writeAsVectorFormatV2(temp_layer, target_path, transform_ctx, options)
+
+            if err != WriterError_NoError:
+                QMessageBox.warning(self, "Erreur d'export KML", f"Impossible de générer le fichier KML :\n{err_msg}")
+                return
+            exported_files.append(os.path.basename(target_path))
+
+        msg = f"Fichier KML généré : {', '.join(exported_files)}"
+        if len(grouped) > 1:
+            msg += " (sélection mixte séparée par type géométrique)"
+        self.iface.messageBar().pushMessage("Export KML réussi", msg, level=Qgis_Success, duration=4)
 
     def _open_street_view_async(self, lat, lon, provider='streetview'):
         """Lance le recalage voie la plus proche en arrière-plan puis ouvre Street View ou Panoramax."""
@@ -1963,7 +2044,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             if self.streetview_tool is not None and self.iface.mapCanvas().mapTool() == self.streetview_tool:
                 self.iface.mapCanvas().unsetMapTool(self.streetview_tool)
                 self.activateStreetViewToolButton.setChecked(False)
-                self.activateStreetViewToolButton.setText("2. Outil clic direct Street View (pointer sur la carte)")
+                self.activateStreetViewToolButton.setText("Outil clic direct Street View (pointer sur la carte)")
 
             if self.identifier_tool is None:
                 self.identifier_tool = DialogReverseGeocodeTool(self.iface.mapCanvas(), self)
@@ -1972,7 +2053,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         else:
             if self.identifier_tool is not None and self.iface.mapCanvas().mapTool() == self.identifier_tool:
                 self.iface.mapCanvas().unsetMapTool(self.identifier_tool)
-            self.activateIdentifierButton.setText("1. Activer l'outil d'identification (clic carte)")
+            self.activateIdentifierButton.setText("Activer l'outil d'identification (clic carte)")
 
     def toggle_street_view_layer(self, checked=None):
         """Ajoute ou retire le calque de couverture Google Street View."""
@@ -1983,7 +2064,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             if self.identifier_tool is not None and self.iface.mapCanvas().mapTool() == self.identifier_tool:
                 self.iface.mapCanvas().unsetMapTool(self.identifier_tool)
                 self.activateIdentifierButton.setChecked(False)
-                self.activateIdentifierButton.setText("1. Activer l'outil d'identification (clic carte)")
+                self.activateIdentifierButton.setText("Activer l'outil d'identification (clic carte)")
 
             self.toggle_street_view_layer(True)
             if self.streetview_tool is None:
@@ -1993,7 +2074,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         else:
             if self.streetview_tool is not None and self.iface.mapCanvas().mapTool() == self.streetview_tool:
                 self.iface.mapCanvas().unsetMapTool(self.streetview_tool)
-            self.activateStreetViewToolButton.setText("2. Outil clic direct Street View (pointer sur la carte)")
+            self.activateStreetViewToolButton.setText("Outil clic direct Street View (pointer sur la carte)")
 
     # ------------------------------------------------------------------
     # Outils SIG : Signet, Tampon, Impression A4, Sélection spatiale
@@ -2039,7 +2120,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             crs_dest = QgsCoordinateReferenceSystem("EPSG:2154")
 
         transform = QgsCoordinateTransform(crs_wgs84, crs_dest, QgsProject.instance())
-        layer = QgsVectorLayer(f"Polygon?crs={crs_dest.authid()}", f"Périmètre {dist}m - GeoBan", "memory")
+        layer = QgsVectorLayer(f"Polygon?crs={crs_dest.authid()}", f"Périmètre {dist} m - GeoBan", "memory")
         pr = layer.dataProvider()
         pr.addAttributes([make_qgs_field("Label", 'string'), make_qgs_field("Distance", 'int')])
         layer.updateFields()
@@ -2089,9 +2170,11 @@ class RechercheDialog(QDialog, FORM_CLASS):
             project.removeMapLayer(old_layer)
 
         grouped = self._build_features_by_geom_kind(selected)
-        if grouped:
-            first_kind, items_geoms = next(iter(grouped.items()))
-            highlight_layer = QgsVectorLayer(f"{first_kind}?crs=EPSG:4326", "Sélection GeoBan (Impression)", "memory")
+        for gtype, items_geoms in grouped.items():
+            lyr_name = "Sélection GeoBan (Impression)" if len(grouped) == 1 else f"Sélection GeoBan (Impression - {gtype})"
+            for old_layer in project.mapLayersByName(lyr_name):
+                project.removeMapLayer(old_layer)
+            highlight_layer = QgsVectorLayer(f"{gtype}?crs=EPSG:4326", lyr_name, "memory")
             pr = highlight_layer.dataProvider()
             pr.addAttributes([make_qgs_field("Label", 'string')])
             highlight_layer.updateFields()
@@ -2106,7 +2189,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             pr.addFeatures(features_to_add)
             highlight_layer.updateExtents()
 
-            if first_kind == "Point":
+            if gtype == "Point":
                 symbol = QgsMarkerSymbol.createSimple({
                     'name': 'circle',
                     'color': '232,65,24,255',
@@ -2136,8 +2219,10 @@ class RechercheDialog(QDialog, FORM_CLASS):
         layout.setName(layout_name)
         manager.addLayout(layout)
 
+        canvas_crs = self.iface.mapCanvas().mapSettings().destinationCrs()
         map_item = QgsLayoutItemMap(layout)
         map_item.setRect(0, 0, 205, 168)
+        map_item.setCrs(canvas_crs)
         map_item.setExtent(self.iface.mapCanvas().extent())
         map_item.setFrameEnabled(True)
         map_item.attemptMove(QgsLayoutPoint(10, 30, LayoutUnit_Millimeters))
@@ -2224,8 +2309,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
             f"• APICarto Cadastre (IGN)\n\n"
             f"Projection : {crs_authid}\n"
             f"Date : {today_str}\n"
-            f"Auteur : JOUINI Mohamed Wael\n"
-            f"GeoBan France (QGIS)"
+            f"Outil : GeoBan France (QGIS)"
         )
         source_item.setFont(QFont("Arial", 8))
         source_item.attemptMove(QgsLayoutPoint(223, 146, LayoutUnit_Millimeters))
@@ -2249,8 +2333,23 @@ class RechercheDialog(QDialog, FORM_CLASS):
             QMessageBox.warning(self, "Sélection spatiale", "Veuillez sélectionner un élément.")
             return
 
-        qgs_geom = geojson_to_qgs_geometry(selected[0].data(Qt_UserRole).get('geometry', {}))
-        if qgs_geom is None:
+        geoms_valid = []
+        for item in selected:
+            feat_data = item.data(Qt_UserRole)
+            if not feat_data:
+                continue
+            gm = geojson_to_qgs_geometry(feat_data.get('geometry', {}))
+            if gm is None or gm.isEmpty():
+                continue
+            if gm.type() == GeomType_Point:
+                gm = gm.buffer(0.00001, 4)
+            geoms_valid.append(gm)
+
+        if not geoms_valid:
+            return
+
+        qgs_geom = geoms_valid[0] if len(geoms_valid) == 1 else QgsGeometry.unaryUnion(geoms_valid)
+        if qgs_geom is None or qgs_geom.isEmpty():
             return
 
         crs_wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
@@ -2264,18 +2363,13 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         if not qgs_geom.isGeosValid():
             qgs_geom = qgs_geom.makeValid()
+        if qgs_geom is None or qgs_geom.isEmpty():
+            return
 
-        # Micro-tolérance uniquement sur les points pour absorber le bruit de reprojection sans sur-sélectionner les parcelles mitoyennes
-        if qgs_geom.type() == GeomType_Point:
-            tol = 0.00001 if active_layer.crs().isGeographic() else 0.25
-            search_geom = qgs_geom.buffer(tol, 4)
-        else:
-            search_geom = qgs_geom
-
-        engine = QgsGeometry.createGeometryEngine(search_geom.constGet())
+        engine = QgsGeometry.createGeometryEngine(qgs_geom.constGet())
         engine.prepareGeometry()
 
-        request = QgsFeatureRequest().setFilterRect(search_geom.boundingBox())
+        request = QgsFeatureRequest().setFilterRect(qgs_geom.boundingBox())
         selected_ids = []
         for feat in active_layer.getFeatures(request):
             feat_geom = feat.geometry()
@@ -2283,6 +2377,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
                 continue
             if not feat_geom.isGeosValid():
                 feat_geom = feat_geom.makeValid()
+            if feat_geom is None or feat_geom.isEmpty():
+                continue
             if engine.intersects(feat_geom.constGet()):
                 selected_ids.append(feat.id())
 
@@ -2299,9 +2395,16 @@ class RechercheDialog(QDialog, FORM_CLASS):
     # Cycle de vie et nettoyage propre
     # ------------------------------------------------------------------
 
+    def has_running_threads(self):
+        return any(t.isRunning() for t in self._active_threads)
+
     def cleanup(self):
         """Arrête proprement timers, requêtes asynchrones, outils carte et marqueurs."""
         self._is_cleaned_up = True
+        for ch in list(self._req_seq):
+            self._req_seq[ch] += 1
+        self._channel_threads.clear()
+
         for timer_attr in (
             'animation_timer',
             'ban_timer',
@@ -2318,14 +2421,16 @@ class RechercheDialog(QDialog, FORM_CLASS):
             if hasattr(thread, 'cancel'):
                 thread.cancel()
             if thread.isRunning():
-                thread.wait(1500)
+                thread.wait(2500)
 
         canvas = self.iface.mapCanvas() if self.iface else None
-        if canvas is not None:
-            for tool_attr in ('identifier_tool', 'streetview_tool'):
-                tool = getattr(self, tool_attr, None)
-                if tool is not None and canvas.mapTool() == tool:
+        for tool_attr in ('identifier_tool', 'streetview_tool'):
+            tool = getattr(self, tool_attr, None)
+            if tool is not None:
+                if canvas is not None and canvas.mapTool() == tool:
                     canvas.unsetMapTool(tool)
+                tool.dialog = None
+                setattr(self, tool_attr, None)
 
         self.clear_rubber_bands()
 
@@ -2558,7 +2663,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         try:
             if filepath.lower().endswith('.csv'):
                 text, _ = read_csv_lines_auto_encoding(filepath)
-                reader = csv.reader(text.splitlines(), delimiter=delim)
+                reader = csv.reader(io.StringIO(text), delimiter=delim)
                 raw_header = next(reader, None)
                 if not raw_header:
                     return "UNKNOWN"
@@ -2573,8 +2678,11 @@ class RechercheDialog(QDialog, FORM_CLASS):
                         break
                     if len(row) > max(x_idx, y_idx):
                         try:
-                            x_vals.append(float(clean_numeric_str(row[x_idx])))
-                            y_vals.append(float(clean_numeric_str(row[y_idx])))
+                            vx = float(clean_numeric_str(row[x_idx]))
+                            vy = float(clean_numeric_str(row[y_idx]))
+                            if math.isfinite(vx) and math.isfinite(vy) and not (vx == 0.0 and vy == 0.0):
+                                x_vals.append(vx)
+                                y_vals.append(vy)
                         except ValueError:
                             continue
             else:
@@ -2586,8 +2694,11 @@ class RechercheDialog(QDialog, FORM_CLASS):
                             if i >= 50:
                                 break
                             try:
-                                x_vals.append(float(clean_numeric_str(feat[col_x])))
-                                y_vals.append(float(clean_numeric_str(feat[col_y])))
+                                vx = float(clean_numeric_str(feat[col_x]))
+                                vy = float(clean_numeric_str(feat[col_y]))
+                                if math.isfinite(vx) and math.isfinite(vy) and not (vx == 0.0 and vy == 0.0):
+                                    x_vals.append(vx)
+                                    y_vals.append(vy)
                             except ValueError:
                                 continue
         except Exception as err:
@@ -2595,13 +2706,17 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         if not x_vals or not y_vals:
             return "UNKNOWN"
-        if all(-180.0 <= x <= 180.0 for x in x_vals) and all(-90.0 <= y <= 90.0 for y in y_vals):
+        total = len(x_vals)
+        wgs_count = sum(1 for x, y in zip(x_vals, y_vals) if -180.0 <= x <= 180.0 and -90.0 <= y <= 90.0)
+        if wgs_count >= 0.9 * total:
             return "EPSG:4326"
-        if all(100000.0 <= x <= 1300000.0 for x in x_vals) and all(6000000.0 <= y <= 7200000.0 for y in y_vals):
+        l93_count = sum(1 for x, y in zip(x_vals, y_vals) if 100000.0 <= x <= 1300000.0 and 6000000.0 <= y <= 7200000.0)
+        if l93_count >= 0.9 * total:
             return "EPSG:2154"
         return "UNKNOWN"
 
     def parse_import_file(self, filepath, preserve_sheets=False):
+        self.importRunButton.setEnabled(False)
         for cb in (self.importColX, self.importColY, self.importColAddr, self.importColPostal):
             cb.blockSignals(True)
             cb.clear()
@@ -2621,7 +2736,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
                     " ": "Espace",
                     "|": "Barre verticale (|)",
                 }.get(delim, delim)
-                reader = csv.reader(text.splitlines(), delimiter=delim)
+                reader = csv.reader(io.StringIO(text), delimiter=delim)
                 raw_header = next(reader, [])
                 norm_pairs = self._normalize_headers(raw_header)
                 col_names = [name for _, name in norm_pairs]
@@ -2718,7 +2833,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if filepath.lower().endswith('.csv'):
             delim = self.get_selected_delimiter_char(filepath)
             text, _ = read_csv_lines_auto_encoding(filepath)
-            reader = csv.reader(text.splitlines(), delimiter=delim)
+            reader = csv.reader(io.StringIO(text), delimiter=delim)
             raw_header = next(reader, None)
             if not raw_header:
                 return [], []
@@ -2852,7 +2967,13 @@ class RechercheDialog(QDialog, FORM_CLASS):
         rows_with_queries = []
         for row in rows:
             addr_val = str(row[addr_idx] or '').strip()
-            cp_val = str(row[cp_idx] or '').strip() if cp_idx != -1 else ''
+            cp_raw = row[cp_idx] if cp_idx != -1 else ''
+            if isinstance(cp_raw, float) and cp_raw.is_integer():
+                cp_val = str(int(cp_raw))
+            else:
+                cp_val = str(cp_raw or '').strip()
+                if cp_val.endswith('.0') and cp_val[:-2].isdigit():
+                    cp_val = cp_val[:-2]
             full_query = f"{addr_val} {cp_val}".strip() if cp_val else addr_val
             rows_with_queries.append((row, full_query))
 
@@ -2876,17 +2997,25 @@ class RechercheDialog(QDialog, FORM_CLASS):
         )
         thread.progress.connect(self._on_batch_geocode_progress)
 
-    def _on_batch_geocode_progress(self, current, total):
+    def _on_batch_geocode_progress(self, req_id, current, total):
+        if self._is_cleaned_up or req_id != self._req_seq.get('batch_geocode'):
+            return
         self.importProgressBar.setValue(current)
 
     def cancel_batch_geocode(self):
-        thread = self._channel_threads.get('batch_geocode')
+        self._req_seq['batch_geocode'] = self._req_seq.get('batch_geocode', 0) + 1
+        thread = self._channel_threads.pop('batch_geocode', None)
         if thread is not None:
             thread.cancel()
         self.importRunButton.setEnabled(True)
         self.importCancelButton.setVisible(False)
         self.importProgressBar.setVisible(False)
-        self.iface.messageBar().pushMessage("Géocodage annulé", "Le géocodage en lot a été interrompu.", level=Qgis_Warning, duration=3)
+        self.iface.messageBar().pushMessage(
+            "Géocodage annulé",
+            "Le géocodage en lot a été interrompu (aucune couche créée).",
+            level=Qgis_Warning,
+            duration=3,
+        )
 
     def _on_batch_geocode_finished(self, geocoded_rows, failed_count):
         self.importRunButton.setEnabled(True)
@@ -2928,7 +3057,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.importRunButton.setEnabled(True)
         self.importCancelButton.setVisible(False)
         self.importProgressBar.setVisible(False)
-        QMessageBox.warning(self, "Erreur géocodage en lot", f"Erreur lors du géocodage :\n{err_msg}")
+        QMessageBox.warning(self, "Erreur de géocodage en lot", f"Erreur lors du géocodage :\n{err_msg}")
 
 
 class dynaLocationMarker(QgsMapCanvasItem):
@@ -2986,7 +3115,13 @@ class dynaLocationMarker(QgsMapCanvasItem):
         painter.drawEllipse(QPointF(0, 0), float(self.size), float(self.size))
 
     def boundingRect(self):
-        return QRectF(-self.halfsize * 2.0, -self.halfsize * 2.0, 2.0 * self.maxsize, 2.0 * self.maxsize)
+        margin = 4.0
+        return QRectF(
+            -self.maxsize - margin,
+            -self.maxsize - margin,
+            2.0 * (self.maxsize + margin),
+            2.0 * (self.maxsize + margin),
+        )
 
     def setCenter(self, map_pos):
         self.map_pos = map_pos
@@ -3019,7 +3154,7 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
 
         lon, lat = point_wgs84.x(), point_wgs84.y()
 
-        self.dialog.identifierResultText.setText("Recherche de l'adresse et de la parcelle en cours...")
+        self.dialog.identifierResultText.setPlainText("Recherche de l'adresse et de la parcelle en cours...")
         self.dialog.tabWidget.setCurrentWidget(self.dialog.identifier_tab)
         self.dialog.identifier_lon = lon
         self.dialog.identifier_lat = lat
@@ -3038,14 +3173,16 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
         )
 
     def deactivate(self):
-        if hasattr(self.dialog, 'activateIdentifierButton'):
+        if self.dialog is not None and hasattr(self.dialog, 'activateIdentifierButton'):
             self.dialog.activateIdentifierButton.setChecked(False)
-            self.dialog.activateIdentifierButton.setText("1. Activer l'outil d'identification (clic carte)")
+            self.dialog.activateIdentifierButton.setText("Activer l'outil d'identification (clic carte)")
         super().deactivate()
 
     def on_finished(self, result):
+        if self.dialog is None:
+            return
         if not result or not isinstance(result, dict):
-            self.dialog.identifierResultText.setText("Aucune information trouvée à cet emplacement.")
+            self.dialog.identifierResultText.setPlainText("Aucune information trouvée à cet emplacement.")
             return
 
         ban_feat = result.get('ban')
@@ -3060,14 +3197,23 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
 
             props = ban_feat.get('properties', {})
             label = props.get('label', 'Adresse inconnue')
-            context = props.get('context', '')
-            postcode = props.get('postcode', '')
-            city = props.get('city', '')
+            context = (props.get('context') or '').strip()
+            postcode = (props.get('postcode') or '').strip()
+            city = (props.get('city') or '').strip()
             dist = props.get('distance', '')
             dist_str = f" (à {dist} m)" if dist is not None and dist != '' else ""
-            text_parts.append(
-                f"ADRESSE BAN{dist_str} :\n{label}\nCode postal : {postcode} | Commune : {city}\nContexte : {context}"
-            )
+
+            ban_lines = [f"ADRESSE BAN{dist_str} :", label]
+            loc_parts = []
+            if postcode:
+                loc_parts.append(f"Code postal : {postcode}")
+            if city:
+                loc_parts.append(f"Commune : {city}")
+            if loc_parts:
+                ban_lines.append(" | ".join(loc_parts))
+            if context:
+                ban_lines.append(f"Contexte : {context}")
+            text_parts.append("\n".join(ban_lines))
 
         if cad_feat:
             props_cad = cad_feat.get('properties', {})
@@ -3075,18 +3221,23 @@ class DialogReverseGeocodeTool(QgsMapToolEmitPoint):
             section = props_cad.get('section', '')
             numero = props_cad.get('numero', '')
             contenance = props_cad.get('contenance', '')
-            contenance_str = f"\nSurface : {contenance} m²" if contenance else ""
-            text_parts.append(
-                f"PARCELLE CADASTRALE (IGN) :\nCommune (INSEE) : {code_insee}\nSection : {section} | N° : {numero}{contenance_str}"
-            )
+            cad_lines = [
+                "PARCELLE CADASTRALE (IGN) :",
+                f"Commune (INSEE) : {code_insee}",
+                f"Section : {section} | n° : {numero}",
+            ]
+            if contenance:
+                cad_lines.append(f"Surface : {contenance} m²")
+            text_parts.append("\n".join(cad_lines))
 
         if text_parts:
-            self.dialog.identifierResultText.setText("\n\n----------------------------------------\n\n".join(text_parts))
+            self.dialog.identifierResultText.setPlainText("\n\n----------------------------------------\n\n".join(text_parts))
         else:
-            self.dialog.identifierResultText.setText("Aucune adresse ou parcelle trouvée à cet emplacement.")
+            self.dialog.identifierResultText.setPlainText("Aucune adresse ou parcelle trouvée à cet emplacement.")
 
     def on_error(self, err):
-        self.dialog.identifierResultText.setText(f"Aucun résultat ou erreur : {err}")
+        if self.dialog is not None:
+            self.dialog.identifierResultText.setPlainText(str(err))
 
 
 class DialogStreetViewDirectTool(QgsMapToolEmitPoint):
@@ -3099,6 +3250,8 @@ class DialogStreetViewDirectTool(QgsMapToolEmitPoint):
         self.setCursor(QCursor(Qt_CrossCursor))
 
     def canvasReleaseEvent(self, e):
+        if self.dialog is None:
+            return
         point_map = self.toMapCoordinates(e.pos())
         crs_wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
         crs_map = self.canvas.mapSettings().destinationCrs()
@@ -3114,7 +3267,7 @@ class DialogStreetViewDirectTool(QgsMapToolEmitPoint):
         self.dialog._open_street_view_async(lat, lon, provider='streetview')
 
     def deactivate(self):
-        if hasattr(self.dialog, 'activateStreetViewToolButton'):
+        if self.dialog is not None and hasattr(self.dialog, 'activateStreetViewToolButton'):
             self.dialog.activateStreetViewToolButton.setChecked(False)
-            self.dialog.activateStreetViewToolButton.setText("2. Outil clic direct Street View (pointer sur la carte)")
+            self.dialog.activateStreetViewToolButton.setText("Outil clic direct Street View (pointer sur la carte)")
         super().deactivate()

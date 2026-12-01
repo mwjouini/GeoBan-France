@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>GeoBan France - Recherche d'adresse et cadastre</string>
+   <string>GeoBan France — Adresses, cadastre et outils SIG</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
@@ -54,10 +54,10 @@
          <item>
           <widget class="QLineEdit" name="lieuDitLineEdit">
            <property name="placeholderText">
-            <string>Lieu-dit / Hameau...</string>
+            <string>Lieu-dit / hameau...</string>
            </property>
            <property name="toolTip">
-            <string>Filtrer ou rechercher un lieu-dit / hameau spécifique.</string>
+            <string>Filtrer ou rechercher un lieu-dit ou hameau spécifique.</string>
            </property>
           </widget>
          </item>
@@ -84,7 +84,11 @@
         </layout>
        </item>
        <item>
-        <widget class="QListWidget" name="resultsListWidget"/>
+        <widget class="QListWidget" name="resultsListWidget">
+         <property name="toolTip">
+          <string>Double-cliquez pour zoomer sur un résultat ; Ctrl ou Maj pour la sélection multiple.</string>
+         </property>
+        </widget>
        </item>
       </layout>
      </widget>
@@ -137,6 +141,9 @@
             <property name="text">
              <string>Code INSEE :</string>
             </property>
+            <property name="buddy">
+             <cstring>inseeLineEdit</cstring>
+            </property>
            </widget>
           </item>
           <item>
@@ -145,7 +152,7 @@
              <string>Ex. 75101 ou 2A004</string>
             </property>
             <property name="toolTip">
-             <string>Code INSEE sur 5 caractères (Paris/Lyon/Marseille gérés automatiquement).</string>
+             <string>Code INSEE sur 5 caractères (Paris, Lyon et Marseille gérés automatiquement).</string>
             </property>
            </widget>
           </item>
@@ -153,6 +160,9 @@
            <widget class="QLabel" name="labelPrefixe">
             <property name="text">
              <string>Préfixe :</string>
+            </property>
+            <property name="buddy">
+             <cstring>prefixeLineEdit</cstring>
             </property>
            </widget>
           </item>
@@ -171,6 +181,9 @@
             <property name="text">
              <string>Section :</string>
             </property>
+            <property name="buddy">
+             <cstring>sectionLineEdit</cstring>
+            </property>
            </widget>
           </item>
           <item>
@@ -187,6 +200,9 @@
            <widget class="QLabel" name="labelNumero">
             <property name="text">
              <string>Numéro :</string>
+            </property>
+            <property name="buddy">
+             <cstring>numeroLineEdit</cstring>
             </property>
            </widget>
           </item>
@@ -214,7 +230,11 @@
         </widget>
        </item>
        <item>
-        <widget class="QListWidget" name="cadastreListWidget"/>
+        <widget class="QListWidget" name="cadastreListWidget">
+         <property name="toolTip">
+          <string>Double-cliquez pour zoomer sur une parcelle ; Ctrl ou Maj pour la sélection multiple.</string>
+         </property>
+        </widget>
        </item>
       </layout>
      </widget>
@@ -239,7 +259,7 @@
      <item>
       <widget class="QPushButton" name="zoomButton">
        <property name="text">
-        <string>Zoomer &amp;&amp; Surligner</string>
+        <string>Zoomer et surligner</string>
        </property>
        <property name="toolTip">
         <string>Centrer la carte QGIS sur la sélection et mettre l'emprise en évidence.</string>

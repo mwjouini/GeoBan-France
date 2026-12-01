@@ -45,12 +45,12 @@ class RechercheFrance:
         self.iface.addToolBarIcon(self.action)
         self.actions.append(self.action)
 
-        self.sv_layer_action = QAction("Couverture Street View (Lignes bleues)", self.iface.mainWindow())
+        self.sv_layer_action = QAction("Afficher la couverture Street View (lignes bleues)", self.iface.mainWindow())
         self.sv_layer_action.triggered.connect(self.toggle_sv_layer)
         self.iface.addPluginToMenu(self.menu, self.sv_layer_action)
         self.actions.append(self.sv_layer_action)
 
-        self.sv_click_action = QAction("Outil Clic Direct Street View", self.iface.mainWindow())
+        self.sv_click_action = QAction("Outil clic direct Street View", self.iface.mainWindow())
         self.sv_click_action.triggered.connect(self.activate_sv_tool)
         self.iface.addPluginToMenu(self.menu, self.sv_click_action)
         self.actions.append(self.sv_click_action)
@@ -63,7 +63,8 @@ class RechercheFrance:
             try:
                 self.dialog.cleanup()
                 self.dialog.close()
-                self.dialog.deleteLater()
+                if not self.dialog.has_running_threads():
+                    self.dialog.deleteLater()
             except RuntimeError:
                 self.dialog = None
             self.dialog = None
@@ -71,6 +72,7 @@ class RechercheFrance:
         for action in self.actions:
             self.iface.removePluginMenu(self.menu, action)
             self.iface.removeToolBarIcon(action)
+            action.deleteLater()
         self.actions.clear()
 
         if self.locator_filter:

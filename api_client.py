@@ -7,6 +7,7 @@ Licence : GNU GPL v2.0 or later
 
 from collections import OrderedDict
 import json
+import math
 import re
 import threading
 import time
@@ -20,13 +21,12 @@ from qgis.core import Qgis, QgsBlockingNetworkRequest, QgsFeedback, QgsMessageLo
 Qgis_Info = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Info', 0)
 Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
 
-# Domaines HTTPS autorisés
+# Domaines HTTPS autorisés (minimisés aux seuls hôtes utilisés)
 ALLOWED_HOSTS = frozenset({
     'data.geopf.fr',
     'api-adresse.data.gouv.fr',
     'apicarto.ign.fr',
     'api.panoramax.xyz',
-    'panoramax.ign.fr',
 })
 
 GEOPF_SEARCH_URL = 'https://data.geopf.fr/geocodage/search'
@@ -36,7 +36,7 @@ BAN_LEGACY_REVERSE_URL = 'https://api-adresse.data.gouv.fr/reverse/'
 APICARTO_PARCELLE_URL = 'https://apicarto.ign.fr/api/cadastre/parcelle'
 PANORAMAX_SEARCH_URL = 'https://api.panoramax.xyz/api/search'
 
-USER_AGENT = b'GeoBan-France-QGIS/1.4'
+USER_AGENT = b'GeoBan-France-QGIS/1.4.0'
 INSEE_PATTERN = re.compile(r'^(?:\d{5}|2[AB]\d{3})$')
 
 BAN_TYPE_LABELS_FR = {
@@ -49,6 +49,10 @@ BAN_TYPE_LABELS_FR = {
 
 class RequestCancelledError(Exception):
     """Exception levée lorsqu'une requête réseau est annulée via QgsFeedback."""
+
+
+class NonRetryableAPIError(RuntimeError):
+    """Erreur HTTP client ou limite de débit (400, 429) ne devant pas déclencher de repli."""
 
 
 class _ResponseCache:
@@ -96,19 +100,46 @@ def clear_api_cache():
 
 
 def _validate_https_url(url_str):
-    """Vérifie que l'URL cible utilise HTTPS et un hôte explicitement autorisé."""
+    """Vérifie que l'URL cible utilise HTTPS, un port standard, sans identifiants, vers un hôte autorisé."""
     if not isinstance(url_str, str) or not url_str:
         raise ValueError("URL invalide ou vide.")
     parsed = urllib.parse.urlparse(url_str)
     if parsed.scheme != 'https':
         raise ValueError("Seul le protocole HTTPS est autorisé.")
+    if parsed.username or parsed.password:
+        raise ValueError("Les identifiants dans l'URL sont interdits.")
+    if parsed.port is not None and parsed.port != 443:
+        raise ValueError(f"Port non autorisé : {parsed.port}")
     if parsed.hostname not in ALLOWED_HOSTS:
         raise ValueError(f"Hôte non autorisé : {parsed.hostname}")
     return url_str
 
 
+def _apply_manual_redirect_policy(request):
+    """Désactive les redirections automatiques inter-domaines si le binding Qt le supporte."""
+    redirect_attr = getattr(
+        getattr(QNetworkRequest, 'Attribute', QNetworkRequest),
+        'RedirectPolicyAttribute',
+        None,
+    )
+    redirect_enum = getattr(QNetworkRequest, 'RedirectPolicy', QNetworkRequest)
+    manual_policy = getattr(redirect_enum, 'ManualRedirectPolicy', None)
+    if redirect_attr is not None and manual_policy is not None:
+        try:
+            request.setAttribute(redirect_attr, manual_policy)
+        except Exception as exc:
+            QgsMessageLog.logMessage(f"GeoBan France - Politique de redirection : {exc}", "GeoBan France", Qgis_Info)
+
+
+def _safe_int(val):
+    try:
+        return int(val) if val is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def safe_urlopen(url_str, timeout=10000, feedback=None, force_refresh=False):
-    """Exécute une requête HTTPS via QgsBlockingNetworkRequest avec validation, cache et annulation."""
+    """Exécute une requête HTTPS via QgsBlockingNetworkRequest avec validation stricte, cache et annulation."""
     _validate_https_url(url_str)
 
     if feedback is not None and feedback.isCanceled():
@@ -122,6 +153,7 @@ def safe_urlopen(url_str, timeout=10000, feedback=None, force_refresh=False):
     req = QgsBlockingNetworkRequest()
     request = QNetworkRequest(QUrl(url_str))
     request.setRawHeader(b'User-Agent', USER_AGENT)
+    _apply_manual_redirect_policy(request)
     if hasattr(request, 'setTransferTimeout') and timeout:
         request.setTransferTimeout(int(timeout))
 
@@ -131,6 +163,11 @@ def safe_urlopen(url_str, timeout=10000, feedback=None, force_refresh=False):
         raise RequestCancelledError("Requête annulée.")
 
     reply = req.reply()
+    if reply is not None and hasattr(reply, 'url'):
+        final_url = reply.url().toString()
+        if final_url:
+            _validate_https_url(final_url)
+
     status_attr = getattr(
         getattr(QNetworkRequest, 'Attribute', QNetworkRequest),
         'HttpStatusCodeAttribute',
@@ -139,22 +176,21 @@ def safe_urlopen(url_str, timeout=10000, feedback=None, force_refresh=False):
     status_code = None
     if reply is not None and status_attr is not None:
         try:
-            status_code = reply.attribute(status_attr)
+            status_code = _safe_int(reply.attribute(status_attr))
         except Exception:
             status_code = None
 
     no_error = getattr(getattr(QgsBlockingNetworkRequest, 'ErrorCode', QgsBlockingNetworkRequest), 'NoError', 0)
-    if err != no_error:
+    if err != no_error or (status_code is not None and status_code >= 300):
         if status_code == 429:
-            raise RuntimeError("Trop de requêtes envoyées à l'API (HTTP 429). Patientez quelques secondes.")
-        if status_code is not None and int(status_code) >= 400:
+            raise NonRetryableAPIError("Trop de requêtes envoyées à l'API (HTTP 429). Patientez quelques secondes.")
+        if status_code == 400:
+            raise NonRetryableAPIError("Requête invalide (HTTP 400). Vérifiez les critères saisis.")
+        if status_code is not None and status_code >= 400:
             raise RuntimeError(f"Erreur HTTP {status_code} lors de l'appel au service distant.")
+        if status_code is not None and 300 <= status_code < 400:
+            raise RuntimeError(f"Redirection HTTP {status_code} bloquée par la politique de sécurité.")
         raise RuntimeError(f"Erreur réseau : {req.errorMessage()}")
-
-    if status_code == 429:
-        raise RuntimeError("Trop de requêtes envoyées à l'API (HTTP 429). Patientez quelques secondes.")
-    if status_code is not None and int(status_code) >= 400:
-        raise RuntimeError(f"Erreur HTTP {status_code} renvoyée par le service distant.")
 
     raw_bytes = reply.content().data() if reply is not None else b''
     text = raw_bytes.decode('utf-8', errors='replace')
@@ -189,7 +225,7 @@ def fetch_geocodage_features(endpoint_kind, params, timeout=10000, feedback=None
 
     try:
         data = fetch_json_checked(primary_url, timeout=timeout, feedback=feedback)
-    except RequestCancelledError:
+    except (RequestCancelledError, NonRetryableAPIError):
         raise
     except Exception as primary_err:
         QgsMessageLog.logMessage(
@@ -244,12 +280,24 @@ def build_cadastre_params(code_insee=None, section=None, numero=None, prefixe=No
         pref = ''
 
     if sec:
+        if not sec.isalnum():
+            raise ValueError("Section cadastrale invalide (lettres et chiffres uniquement).")
         params['section'] = sec
     if numero and str(numero).strip():
-        params['numero'] = str(numero).strip().zfill(4)
+        num_clean = str(numero).strip().upper()
+        if not num_clean.isalnum():
+            raise ValueError("Numéro de parcelle invalide.")
+        params['numero'] = num_clean.zfill(4)
     if pref and pref.isdigit():
         params['prefixe'] = pref.zfill(3)
     return params
+
+
+def _validate_lon_lat(lon, lat):
+    lon_f, lat_f = float(lon), float(lat)
+    if not (math.isfinite(lon_f) and math.isfinite(lat_f)):
+        raise ValueError("Coordonnées géographiques non finies.")
+    return lon_f, lat_f
 
 
 class BANSearchThread(QThread):
@@ -316,7 +364,8 @@ class CadastreSearchThread(QThread):
     def run(self):
         try:
             if self.lon is not None and self.lat is not None:
-                geom_json = json.dumps({'type': 'Point', 'coordinates': [float(self.lon), float(self.lat)]})
+                lon_f, lat_f = _validate_lon_lat(self.lon, self.lat)
+                geom_json = json.dumps({'type': 'Point', 'coordinates': [lon_f, lat_f]})
                 url = f"{APICARTO_PARCELLE_URL}?geom={urllib.parse.quote(geom_json)}"
             else:
                 params = build_cadastre_params(
@@ -348,8 +397,7 @@ class ReverseGeocodingThread(QThread):
 
     def __init__(self, lon, lat, request_id=0, parent=None):
         super().__init__(parent)
-        self.lon = float(lon)
-        self.lat = float(lat)
+        self.lon, self.lat = _validate_lon_lat(lon, lat)
         self.request_id = request_id
         self.feedback = QgsFeedback()
 
@@ -402,8 +450,7 @@ class StreetSnapThread(QThread):
 
     def __init__(self, lat, lon, provider='streetview', request_id=0, parent=None):
         super().__init__(parent)
-        self.lat = float(lat)
-        self.lon = float(lon)
+        self.lon, self.lat = _validate_lon_lat(lon, lat)
         self.provider = provider
         self.request_id = request_id
         self.feedback = QgsFeedback()
@@ -430,7 +477,7 @@ class StreetSnapThread(QThread):
                     pic_id = str(feat.get('id', '') or '')
                     coords = feat.get('geometry', {}).get('coordinates', [])
                     if len(coords) >= 2:
-                        snap_lon, snap_lat = float(coords[0]), float(coords[1])
+                        snap_lon, snap_lat = _validate_lon_lat(coords[0], coords[1])
             else:
                 features = fetch_geocodage_features(
                     'reverse',
@@ -441,7 +488,7 @@ class StreetSnapThread(QThread):
                 if features:
                     coords = features[0].get('geometry', {}).get('coordinates', [])
                     if len(coords) >= 2:
-                        snap_lon, snap_lat = float(coords[0]), float(coords[1])
+                        snap_lon, snap_lat = _validate_lon_lat(coords[0], coords[1])
         except RequestCancelledError:
             return
         except Exception as exc:
@@ -454,7 +501,7 @@ class StreetSnapThread(QThread):
 class BatchGeocodeThread(QThread):
     """Thread annulable de géocodage d'adresses en lot (Import CSV/Excel)."""
 
-    progress = pyqtSignal(int, int)
+    progress = pyqtSignal(int, int, int)
     results_ready = pyqtSignal(int, list, int)
     error = pyqtSignal(int, str)
 
@@ -468,6 +515,16 @@ class BatchGeocodeThread(QThread):
         """Interrompt le géocodage en lot."""
         self.feedback.cancel()
 
+    def _interruptible_pause(self, total_ms=40):
+        step = 10
+        elapsed = 0
+        while elapsed < total_ms:
+            if self.feedback.isCanceled():
+                return False
+            self.msleep(step)
+            elapsed += step
+        return not self.feedback.isCanceled()
+
     def run(self):
         total = len(self.rows_with_queries)
         geocoded_rows = []
@@ -479,7 +536,7 @@ class BatchGeocodeThread(QThread):
                 query_clean = (query or '').strip()
                 if len(query_clean) < 3:
                     failed_count += 1
-                    self.progress.emit(idx, total)
+                    self.progress.emit(self.request_id, idx, total)
                     continue
                 try:
                     features = fetch_geocodage_features(
@@ -493,10 +550,11 @@ class BatchGeocodeThread(QThread):
                         coords = feat.get('geometry', {}).get('coordinates', [])
                         props = feat.get('properties', {})
                         if len(coords) >= 2:
+                            lon_f, lat_f = _validate_lon_lat(coords[0], coords[1])
                             geocoded_rows.append((
                                 row_values,
-                                float(coords[0]),
-                                float(coords[1]),
+                                lon_f,
+                                lat_f,
                                 props.get('label', ''),
                                 props.get('score', ''),
                             ))
@@ -510,9 +568,11 @@ class BatchGeocodeThread(QThread):
                     QgsMessageLog.logMessage(f"GeoBan France - Lot ligne {idx} : {exc}", "GeoBan France", Qgis_Warning)
                     failed_count += 1
 
-                self.progress.emit(idx, total)
-                # Respecter les limites Géoplateforme (~25 req/s max) si hors cache
-                time.sleep(0.04)
+                if self.feedback.isCanceled():
+                    return
+                self.progress.emit(self.request_id, idx, total)
+                if idx < total and not self._interruptible_pause(40):
+                    return
 
             if not self.feedback.isCanceled():
                 self.results_ready.emit(self.request_id, geocoded_rows, failed_count)

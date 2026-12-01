@@ -5,6 +5,7 @@ Auteur : JOUINI Mohamed Wael
 Licence : GNU GPL v2.0 or later
 """
 
+from qgis.PyQt.QtCore import QSettings
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
@@ -27,11 +28,10 @@ Qgis_Warning = getattr(getattr(Qgis, 'MessageLevel', Qgis), 'Warning', 1)
 
 def _locator_fast_flag():
     """Retourne le drapeau FlagFast compatible QGIS 3 (Qt5) et QGIS 4 (Qt6)."""
-    if hasattr(QgsLocatorFilter, 'Flag') and hasattr(QgsLocatorFilter.Flag, 'FlagFast'):
-        return QgsLocatorFilter.Flag.FlagFast
-    if hasattr(QgsLocatorFilter, 'FlagFast'):
-        return QgsLocatorFilter.FlagFast
-    return QgsLocatorFilter.Flags()
+    flag_cls = getattr(QgsLocatorFilter, 'Flag', None)
+    if flag_cls is not None and hasattr(flag_cls, 'FlagFast'):
+        return flag_cls.FlagFast
+    return getattr(QgsLocatorFilter, 'FlagFast', None)
 
 
 class BanLocatorFilter(QgsLocatorFilter):
@@ -54,7 +54,8 @@ class BanLocatorFilter(QgsLocatorFilter):
         return "Adresses BAN (France)"
 
     def flags(self):
-        return _locator_fast_flag()
+        flag = _locator_fast_flag()
+        return flag if flag is not None else super().flags()
 
     def fetchResults(self, search, context, feedback):
         query = (search or '').strip()
@@ -80,12 +81,15 @@ class BanLocatorFilter(QgsLocatorFilter):
 
                 raw_type = props.get('type', '')
                 type_fr = BAN_TYPE_LABELS_FR.get(raw_type, raw_type or 'Adresse')
-                postcode = props.get('postcode', '')
+                postcode = (props.get('postcode') or '').strip()
+                desc_parts = [f"Type : {type_fr}"]
+                if postcode:
+                    desc_parts.append(f"Code postal : {postcode}")
 
                 result = QgsLocatorResult()
                 result.filter = self
                 result.displayString = props.get('label', '')
-                result.description = f"Type : {type_fr} | Code postal : {postcode}"
+                result.description = " | ".join(desc_parts)
                 result.userData = {
                     'lon': float(coords[0]),
                     'lat': float(coords[1]),
@@ -111,8 +115,10 @@ class BanLocatorFilter(QgsLocatorFilter):
             crs_map = canvas.mapSettings().destinationCrs()
             transform = QgsCoordinateTransform(crs_wgs84, crs_map, QgsProject.instance())
             point = transform.transform(QgsPointXY(lon, lat))
+            zoom_scale = QSettings().value("geoban/zoom_level", 2500, type=int)
             canvas.setCenter(point)
-            canvas.zoomScale(2500)
+            if canvas.scale() > zoom_scale:
+                canvas.zoomScale(zoom_scale)
             canvas.refresh()
         except Exception as exc:
             QgsMessageLog.logMessage(f"Erreur centrage Locator BAN : {exc}", "GeoBan France", Qgis_Warning)
