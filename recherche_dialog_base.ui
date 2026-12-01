@@ -6,12 +6,12 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>920</width>
-    <height>650</height>
+    <width>880</width>
+    <height>640</height>
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Recherche d'adresse et cadastre</string>
+   <string>GeoBan France - Recherche d'adresse et cadastre</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
@@ -30,7 +30,10 @@
          <item>
           <widget class="QLineEdit" name="searchLineEdit">
            <property name="placeholderText">
-            <string>Saisissez une adresse...</string>
+            <string>Saisissez une adresse (au moins 3 caractères)...</string>
+           </property>
+           <property name="toolTip">
+            <string>Saisissez une adresse, une rue, un lieu-dit ou une commune en France.</string>
            </property>
           </widget>
          </item>
@@ -38,6 +41,9 @@
           <widget class="QPushButton" name="searchButton">
            <property name="text">
             <string>Rechercher</string>
+           </property>
+           <property name="toolTip">
+            <string>Lancer la recherche d'adresse via l'API Géoplateforme / BAN.</string>
            </property>
           </widget>
          </item>
@@ -50,19 +56,28 @@
            <property name="placeholderText">
             <string>Lieu-dit / Hameau...</string>
            </property>
+           <property name="toolTip">
+            <string>Filtrer ou rechercher un lieu-dit / hameau spécifique.</string>
+           </property>
           </widget>
          </item>
          <item>
           <widget class="QLineEdit" name="postcodeLineEdit">
            <property name="placeholderText">
-            <string>Code Postal (ex: 75001)</string>
+            <string>Code postal (ex. 75001)</string>
+           </property>
+           <property name="toolTip">
+            <string>Filtre optionnel sur 5 chiffres du code postal.</string>
            </property>
           </widget>
          </item>
          <item>
           <widget class="QLineEdit" name="citycodeLineEdit">
            <property name="placeholderText">
-            <string>Code INSEE Ville</string>
+            <string>Code INSEE commune (ex. 75056)</string>
+           </property>
+           <property name="toolTip">
+            <string>Filtre optionnel sur le code INSEE de la commune (ex. 75056 ou 2A004).</string>
            </property>
           </widget>
          </item>
@@ -81,9 +96,12 @@
       <layout class="QVBoxLayout" name="verticalLayout_3">
        <item>
         <widget class="QComboBox" name="cadastreSearchModeCombo">
-         <item><property name="text"><string>Recherche par Identifiant (INSEE/Section/Numéro)</string></property></item>
-         <item><property name="text"><string>Recherche par Adresse</string></property></item>
-         <item><property name="text"><string>Recherche par Lieu-dit / Hameau</string></property></item>
+         <property name="toolTip">
+          <string>Choisissez le mode de recherche de parcelle cadastrale.</string>
+         </property>
+         <item><property name="text"><string>Recherche par identifiant (INSEE / Section / Numéro)</string></property></item>
+         <item><property name="text"><string>Recherche par adresse</string></property></item>
+         <item><property name="text"><string>Recherche par lieu-dit / hameau</string></property></item>
         </widget>
        </item>
        <item>
@@ -95,7 +113,8 @@
           <property name="bottomMargin"><number>0</number></property>
           <item>
            <widget class="QLineEdit" name="cadastreAddressLineEdit">
-            <property name="placeholderText"><string>Saisissez une adresse...</string></property>
+            <property name="placeholderText"><string>Saisissez une adresse puis cliquez sur un résultat ci-dessous...</string></property>
+            <property name="toolTip"><string>Localise une adresse ou un lieu-dit puis recherche la parcelle cadastrale correspondante.</string></property>
            </widget>
           </item>
           <item>
@@ -115,18 +134,21 @@
           <property name="bottomMargin"><number>0</number></property>
           <item>
            <widget class="QLabel" name="labelInsee">
-           <property name="text">
-            <string>Code INSEE :</string>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QLineEdit" name="inseeLineEdit">
-           <property name="placeholderText">
-            <string>Ex: 75101</string>
-           </property>
-          </widget>
-         </item>
+            <property name="text">
+             <string>Code INSEE :</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="inseeLineEdit">
+            <property name="placeholderText">
+             <string>Ex. 75101 ou 2A004</string>
+            </property>
+            <property name="toolTip">
+             <string>Code INSEE sur 5 caractères (Paris/Lyon/Marseille gérés automatiquement).</string>
+            </property>
+           </widget>
+          </item>
           <item>
            <widget class="QLabel" name="labelPrefixe">
             <property name="text">
@@ -137,10 +159,10 @@
           <item>
            <widget class="QLineEdit" name="prefixeLineEdit">
             <property name="placeholderText">
-             <string>Ex: 000</string>
+             <string>Ex. 000</string>
             </property>
             <property name="toolTip">
-             <string>Code préfixe (ex: 000). Pour la section (ex: ZB), utilisez la case Section.</string>
+             <string>Code préfixe (ex. 000). Pour la section (ex. ZB), utilisez le champ Section.</string>
             </property>
            </widget>
           </item>
@@ -154,34 +176,40 @@
           <item>
            <widget class="QLineEdit" name="sectionLineEdit">
             <property name="placeholderText">
-             <string>Ex: ZB, ZA, A</string>
+             <string>Ex. ZB, ZA, A</string>
             </property>
             <property name="toolTip">
-             <string>Section cadastrale (ex: ZB, ZA, A)</string>
+             <string>Section cadastrale (ex. ZB, ZA, A ou 0A).</string>
             </property>
            </widget>
           </item>
-         <item>
-          <widget class="QLabel" name="labelNumero">
-           <property name="text">
-            <string>Numéro :</string>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QLineEdit" name="numeroLineEdit">
-           <property name="placeholderText">
-            <string>Ex: 123</string>
-           </property>
-          </widget>
-         </item>
-        </layout>
+          <item>
+           <widget class="QLabel" name="labelNumero">
+            <property name="text">
+             <string>Numéro :</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="numeroLineEdit">
+            <property name="placeholderText">
+             <string>Ex. 123</string>
+            </property>
+            <property name="toolTip">
+             <string>Numéro de parcelle (optionnel ; complété automatiquement sur 4 chiffres).</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
         </widget>
        </item>
        <item>
         <widget class="QPushButton" name="searchCadastreButton">
          <property name="text">
           <string>Rechercher la parcelle</string>
+         </property>
+         <property name="toolTip">
+          <string>Interroger le service cadastral APICarto de l'IGN.</string>
          </property>
         </widget>
        </item>
@@ -213,6 +241,9 @@
        <property name="text">
         <string>Zoomer &amp;&amp; Surligner</string>
        </property>
+       <property name="toolTip">
+        <string>Centrer la carte QGIS sur la sélection et mettre l'emprise en évidence.</string>
+       </property>
        <property name="enabled">
         <bool>false</bool>
        </property>
@@ -223,12 +254,35 @@
        <property name="text">
         <string>Fermer</string>
        </property>
+       <property name="toolTip">
+        <string>Fermer la fenêtre et nettoyer les repères temporaires de la carte.</string>
+       </property>
       </widget>
      </item>
     </layout>
    </item>
   </layout>
  </widget>
+ <tabstops>
+  <tabstop>tabWidget</tabstop>
+  <tabstop>searchLineEdit</tabstop>
+  <tabstop>searchButton</tabstop>
+  <tabstop>lieuDitLineEdit</tabstop>
+  <tabstop>postcodeLineEdit</tabstop>
+  <tabstop>citycodeLineEdit</tabstop>
+  <tabstop>resultsListWidget</tabstop>
+  <tabstop>cadastreSearchModeCombo</tabstop>
+  <tabstop>inseeLineEdit</tabstop>
+  <tabstop>prefixeLineEdit</tabstop>
+  <tabstop>sectionLineEdit</tabstop>
+  <tabstop>numeroLineEdit</tabstop>
+  <tabstop>cadastreAddressLineEdit</tabstop>
+  <tabstop>cadastreAddressListWidget</tabstop>
+  <tabstop>searchCadastreButton</tabstop>
+  <tabstop>cadastreListWidget</tabstop>
+  <tabstop>zoomButton</tabstop>
+  <tabstop>closeButton</tabstop>
+ </tabstops>
  <resources/>
  <connections>
   <connection>
