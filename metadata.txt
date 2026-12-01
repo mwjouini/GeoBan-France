@@ -2,32 +2,36 @@
 name=GeoBan France
 qgisMinimumVersion=3.0
 qgisMaximumVersion=4.99
-description=Search French addresses (BAN) and IGN cadastral parcels with GIS tools and A4 print layout.
-version=1.3
+description=Search French addresses (IGN Geoplateforme / BAN) and IGN cadastral parcels with GIS tools, batch geocoding, Panoramax/Street View and A4 print layout.
+version=1.4.0
 author=JOUINI Mohamed Wael
 email=mohamed.wael.jouini@gmail.com
-about=GeoBan France is a powerful QGIS plugin enabling instant search for French addresses via the National Address Database (BAN) and cadastral parcels via IGN APICarto. Features include buffer creation, spatial selection, A4 landscape print layout with dynamic scalebar, spatial bookmarks, multi-format exports (CSV, KML, memory layer) and interactive reverse geocoding on the map.
+license=GPL-2.0-or-later
+about=GeoBan France is a QGIS plugin for searching French addresses via IGN Geoplateforme (with BAN fallback) and cadastral parcels via IGN APICarto. Features include coordinate placement and CRS conversion, CSV/Excel point import and batch geocoding, buffer creation (metropolitan France and DROM-COM), spatial selection, A4 landscape print layout, spatial bookmarks, multi-format exports (CSV, KML, memory layer), history tab, and interactive reverse geocoding with Panoramax and Google Street View.
 tracker=https://github.com/mwjouini/GeoBan-France/issues
 repository=https://github.com/mwjouini/GeoBan-France
 homepage=https://github.com/mwjouini/GeoBan-France
-tags=address, ban, cadastre, ign, france, geocoding, print, buffer, gis
+tags=address, ban, geopf, cadastre, ign, france, geocoding, panoramax, print, buffer, gis
 category=Vector
 icon=icon.png
 experimental=False
 deprecated=False
-changelog=Version 1.3 :
+changelog=Version 1.4.0 :
+ - Migration vers l'API IGN Géoplateforme (data.geopf.fr/geocodage) avec repli automatique sur l'API BAN historique et cache mémoire LRU/TTL
+ - Compatibilité complète QGIS 3.x (Qt5) et QGIS 4.x (Qt6) : QAction, QMetaType/QgsField, QgsWkbTypes, QgsLocatorFilter et niveaux de messages
+ - Correction de la gestion des threads (QgsFeedback annulable sans blocage UI, nettoyage complet dans cleanup/reject/unload)
+ - Sécurité renforcée : validation HTTPS par liste blanche de domaines, protection contre l'injection CSV (CWE-1236) et texte brut dans les libellés
+ - Nouvel onglet Historique, bouton Exporter KML visible, onglet Aide intégré et visionneuse libre Panoramax (IGN/OSM)
+ - Amélioration de l'import CSV/Excel (UTF-8 BOM, CP1252/Latin-1, multi-feuilles Excel) et nouveau mode géocodage d'adresses en lot
+ - Calculs métriques et zones tampons adaptés à la métropole et aux DROM-COM, plus gestion des arrondissements Paris/Lyon/Marseille dans APICarto
+
+Version 1.3 :
  - Correction de l'erreur AttributeError QgsMessageLog.INFO / Qgis.MessageLevel.Info lors de l'autocomplétion et du géocodage inverse
- - Rétrocompatibilité universelle assurée pour toutes les versions de QGIS 3.x, QGIS 4.x et environnements Qt5/Qt6/PySide6
- - Optimisation de la gestion des erreurs réseau bloquantes et des requêtes REST (BAN, IGN APICarto)
+ - Rétrocompatibilité étendue pour QGIS 3.x et 4.x
  - Amélioration de l'outil d'identification et géocodage inverse interactif sur le canevas QGIS
- - Synchronisation et stabilité accrues du filtre Locator BAN et de la recherche cadastrale
 
 Version 1.2 :
- - Nouvel onglet Import CSV / Excel : géocodage en lot de fichiers avec mapping des colonnes et création de couches vectorielles
- - Nouvel onglet Coordonnées : recherche par coordonnées (Lambert 93 / WGS84) et géocodage inverse interactif sur la carte
- - Outil Google Street View : repérage interactif sur le canevas QGIS avec ouverture directe dans le navigateur
- - Filtre BAN par type de lieu : filtrage ciblé (Adresses avec numéro, Lieux-dits / Hameaux, Rues / Voies, Communes)
- - Recherche Cadastre IGN avancée : détection automatique des lettres de section (ex: ZB) et filtrage précis des parcelles
- - Compatibilité PySide6 / Qt6 & QGIS 3 / 4 : mise en conformité complète des énumérations et stabilité du plugin
-
-
+ - Nouvel onglet Import CSV / Excel (import de coordonnées X/Y)
+ - Nouvel onglet Coordonnées (placement et conversion de système de coordonnées)
+ - Outil Google Street View : couverture et clic direct sur le canevas QGIS
+ - Filtre BAN par type de lieu et recherche Cadastre IGN par adresse/lieu-dit
