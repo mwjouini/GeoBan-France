@@ -17,10 +17,11 @@ PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PLUGIN_DIR not in sys.path:
     sys.path.insert(0, PLUGIN_DIR)
 
-from qgis.PyQt.QtCore import QT_VERSION_STR, Qt
-from qgis.PyQt.QtWidgets import QFileDialog, QInputDialog, QListWidgetItem, QMainWindow, QMessageBox
+from qgis.PyQt.QtCore import QEventLoop, QPoint, QSettings, QT_VERSION_STR, QTimer, Qt
+from qgis.PyQt.QtWidgets import QFileDialog, QInputDialog, QListWidgetItem, QMainWindow
 from qgis.core import (
     QgsApplication,
+    QgsBlockingNetworkRequest,
     QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsFeedback,
@@ -277,7 +278,13 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         self.assertEqual(selected[0].text(), "Parcelle AB 12")
 
         dlg.tabWidget.setCurrentWidget(dlg.history_tab)
-        self.assertEqual(dlg.get_selected_items()[0].text(), "Parcelle AB 12")  # fallback si history vide
+        self.assertEqual(dlg.get_selected_items(), [])
+
+        item_hist = QListWidgetItem("Historique 1")
+        item_hist.setData(USER_ROLE, SAMPLE_BAN_FEATURE)
+        dlg.historyListWidget.addItem(item_hist)
+        item_hist.setSelected(True)
+        self.assertEqual(dlg.get_selected_items()[0].text(), "Historique 1")
         dlg.close()
 
     def test_09_zoom_markers_reject_cleanup_and_poly_stats(self):
@@ -311,7 +318,7 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         dlg.on_selection_changed()
         self.assertIn("Surface :", dlg.geomStatsLabel.text())
         dlg.generate_buffer()
-        buf_layers = QgsProject.instance().mapLayersByName("Périmètre 50m - GeoBan")
+        buf_layers = QgsProject.instance().mapLayersByName("Périmètre 50 m - GeoBan")
         self.assertTrue(buf_layers)
         self.assertEqual(buf_layers[0].crs().authid(), "EPSG:5490")
         dlg.close()
@@ -339,7 +346,8 @@ class GeoBanFranceTestSuite(unittest.TestCase):
             csv_path = os.path.join(tmp, "export.csv")
             with patch.object(QFileDialog, "getSaveFileName", return_value=(csv_path, "CSV")):
                 dlg.export_csv()
-            content = open(csv_path, "r", encoding="utf-8-sig").read()
+            with open(csv_path, "r", encoding="utf-8-sig") as fh:
+                content = fh.read()
             self.assertIn("Parcelle 75056104AB0012", content)
             self.assertNotIn(",Inconnu,", content)
             self.assertIn("'=HYPERLINK", content)
@@ -349,8 +357,29 @@ class GeoBanFranceTestSuite(unittest.TestCase):
                 dlg.export_kml()
             self.assertTrue(os.path.exists(kml_path))
 
+            dlg.export_to_layer()
+            self.assertTrue(QgsProject.instance().mapLayersByName("Parcelle GeoBan"))
+
+            # Sélection mixte Point + MultiPolygone depuis Historique -> deux KML + deux couches
+            item_pt = QListWidgetItem("8 Rue de Rivoli")
+            item_pt.setData(USER_ROLE, SAMPLE_BAN_FEATURE)
+            item_mp = QListWidgetItem("Parcelle AB 12")
+            item_mp.setData(USER_ROLE, evil_cad)
+            dlg.historyListWidget.addItem(item_pt)
+            dlg.historyListWidget.addItem(item_mp)
+            item_pt.setSelected(True)
+            item_mp.setSelected(True)
+            dlg.tabWidget.setCurrentWidget(dlg.history_tab)
+
+            mixed_kml = os.path.join(tmp, "mixed.kml")
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(mixed_kml, "KML")):
+                dlg.export_kml()
+            self.assertTrue(os.path.exists(os.path.join(tmp, "mixed_point.kml")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "mixed_multipolygon.kml")))
+
         dlg.export_to_layer()
-        self.assertTrue(QgsProject.instance().mapLayersByName("Parcelle GeoBan"))
+        self.assertTrue(QgsProject.instance().mapLayersByName("Historique GeoBan (Point)"))
+        self.assertTrue(QgsProject.instance().mapLayersByName("Historique GeoBan (MultiPolygon)"))
         dlg.close()
 
     def test_11_spatial_selection_and_print_layout(self):
@@ -450,10 +479,10 @@ class GeoBanFranceTestSuite(unittest.TestCase):
 
         dlg.close()
 
-    def test_14_reverse_geocode_and_locator_filter(self):
-        """Vérifie le formatage d'identification combinée BAN+Cadastre et le filtre Locator."""
+    def test_14_reverse_geocode_streetview_tool_and_locator_filter(self):
+        """Vérifie identification BAN+Cadastre, outil clic Street View et filtre Locator."""
         from ban_locator_filter import BanLocatorFilter
-        from recherche_dialog import DialogReverseGeocodeTool, RechercheDialog
+        from recherche_dialog import DialogReverseGeocodeTool, DialogStreetViewDirectTool, RechercheDialog
 
         dlg = RechercheDialog(self.iface, self.main_win)
         tool = DialogReverseGeocodeTool(self.canvas, dlg)
@@ -462,22 +491,278 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         self.assertIn("ADRESSE BAN", txt)
         self.assertIn("PARCELLE CADASTRALE", txt)
         tool.deactivate()
-        self.assertIn("1. Activer", dlg.activateIdentifierButton.text())
+        self.assertIn("Activer l'outil d'identification", dlg.activateIdentifierButton.text())
+
+        # Outil clic Street View : vérifie transformation et délégation sans réseau
+        sv_tool = DialogStreetViewDirectTool(self.canvas, dlg)
+        self.canvas.setDestinationCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        with patch.object(dlg, "_open_street_view_async") as mock_open:
+            fake_event = MagicMock()
+            fake_event.pos.return_value = QPoint(10, 10)
+            sv_tool.canvasReleaseEvent(fake_event)
+        mock_open.assert_called_once()
+        sv_tool.deactivate()
 
         plugin = MagicMock()
         plugin.iface = self.iface
-        flt = BanLocatorFilter(plugin)
-        self.assertIsNotNone(flt.flags())
-        results = []
-        flt.resultFetched.connect(results.append)
-        with patch("ban_locator_filter.fetch_geocodage_features", return_value=[SAMPLE_BAN_FEATURE]):
-            flt.fetchResults("8 Rue de Rivoli", QgsLocatorContext(), QgsFeedback())
-        self.assertEqual(len(results), 1)
-        self.assertIn("Numéro", results[0].description)
-        flt.triggerResult(results[0])
+        settings = QSettings()
+        old_zoom = settings.value("geoban/zoom_level", None)
+        settings.setValue("geoban/zoom_level", 1500)
+        try:
+            flt = BanLocatorFilter(plugin)
+            cloned = flt.clone()
+            self.assertIsInstance(cloned, BanLocatorFilter)
+            self.assertIsNotNone(flt.flags())
+
+            # Requête < 3 caractères -> 0 appel API
+            short_results = []
+            flt.resultFetched.connect(short_results.append)
+            with patch("ban_locator_filter.fetch_geocodage_features") as mock_geo:
+                flt.fetchResults("ab", QgsLocatorContext(), QgsFeedback())
+            mock_geo.assert_not_called()
+            self.assertEqual(short_results, [])
+
+            results = []
+            flt.resultFetched.connect(results.append)
+            with patch("ban_locator_filter.fetch_geocodage_features", return_value=[SAMPLE_BAN_FEATURE]):
+                flt.fetchResults("8 Rue de Rivoli", QgsLocatorContext(), QgsFeedback())
+            self.assertEqual(len(results), 1)
+            self.assertIn("Numéro", results[0].description)
+            flt.triggerResult(results[0])
+        finally:
+            if old_zoom is None:
+                settings.remove("geoban/zoom_level")
+            else:
+                settings.setValue("geoban/zoom_level", old_zoom)
         dlg.close()
 
-    def test_15_live_endpoints_smoke(self):
+    def test_15_network_errors_and_security_mocks(self):
+        """Vérifie safe_urlopen (HTTP 429/400 sans repli, redirection bloquée, annulation, reply=None) et UTM."""
+        from api_client import (
+            NonRetryableAPIError,
+            RequestCancelledError,
+            _validate_https_url,
+            clear_api_cache,
+            fetch_geocodage_features,
+            safe_urlopen,
+        )
+        from recherche_dialog import metric_crs_for_wgs84_point
+
+        clear_api_cache()
+        # Rejet identifiants et port non-443
+        with self.assertRaises(ValueError):
+            _validate_https_url("https://user:pass@data.geopf.fr/geocodage/search?q=paris")
+        with self.assertRaises(ValueError):
+            _validate_https_url("https://data.geopf.fr:8443/geocodage/search?q=paris")
+
+        # Borne UTM à lon=180 -> EPSG:32660 (jamais 32661)
+        self.assertEqual(metric_crs_for_wgs84_point(180.0, 10.0).authid(), "EPSG:32660")
+
+        # Annulation préalable
+        fb_canceled = QgsFeedback()
+        fb_canceled.cancel()
+        with self.assertRaises(RequestCancelledError):
+            safe_urlopen("https://data.geopf.fr/geocodage/search?q=cancel", feedback=fb_canceled)
+
+        # HTTP 429 -> NonRetryableAPIError et AUCUN repli vers api-adresse.data.gouv.fr
+        fake_reply_429 = MagicMock()
+        fake_reply_429.url.return_value.toString.return_value = "https://data.geopf.fr/geocodage/search?q=rate"
+        fake_reply_429.attribute.return_value = 429
+        fake_req_429 = MagicMock()
+        fake_req_429.get.return_value = 1
+        fake_req_429.reply.return_value = fake_reply_429
+        with patch("api_client.QgsBlockingNetworkRequest", return_value=fake_req_429) as mock_cls:
+            with self.assertRaises(NonRetryableAPIError):
+                fetch_geocodage_features("search", {"q": "rate limit test"})
+            self.assertEqual(mock_cls.call_count, 1)
+
+        # HTTP 400 -> NonRetryableAPIError sans repli
+        clear_api_cache()
+        fake_reply_400 = MagicMock()
+        fake_reply_400.url.return_value.toString.return_value = "https://data.geopf.fr/geocodage/search?q=bad"
+        fake_reply_400.attribute.return_value = 400
+        fake_req_400 = MagicMock()
+        fake_req_400.get.return_value = 1
+        fake_req_400.reply.return_value = fake_reply_400
+        with patch("api_client.QgsBlockingNetworkRequest", return_value=fake_req_400) as mock_cls:
+            with self.assertRaises(NonRetryableAPIError):
+                fetch_geocodage_features("search", {"q": "bad request"})
+            self.assertEqual(mock_cls.call_count, 1)
+
+        # Redirection vers un hôte non autorisé -> ValueError
+        clear_api_cache()
+        fake_reply_redir = MagicMock()
+        fake_reply_redir.url.return_value.toString.return_value = "https://evil.example.com/steal"
+        fake_req_redir = MagicMock()
+        fake_req_redir.get.return_value = 0
+        fake_req_redir.reply.return_value = fake_reply_redir
+        with patch("api_client.QgsBlockingNetworkRequest", return_value=fake_req_redir):
+            with self.assertRaises(ValueError):
+                safe_urlopen("https://data.geopf.fr/geocodage/search?q=redir")
+
+        # reply=None avec erreur réseau -> RuntimeError propre (pas AttributeError)
+        clear_api_cache()
+        no_err = getattr(getattr(QgsBlockingNetworkRequest, "ErrorCode", QgsBlockingNetworkRequest), "NoError", 0)
+        fake_req_none = MagicMock()
+        fake_req_none.get.return_value = no_err + 1
+        fake_req_none.reply.return_value = None
+        fake_req_none.errorMessage.return_value = "Délai dépassé"
+        with patch("api_client.QgsBlockingNetworkRequest", return_value=fake_req_none):
+            with self.assertRaises(RuntimeError):
+                safe_urlopen("https://data.geopf.fr/geocodage/search?q=timeout")
+
+    def test_16_real_qthread_concurrency_and_batch_run(self):
+        """Vérifie l'exécution asynchrone réelle QThread.start(), le filtrage _req_seq et BatchGeocodeThread.run()."""
+        from api_client import BANSearchThread, BatchGeocodeThread
+        from recherche_dialog import RechercheDialog
+
+        import threading
+
+        dlg = RechercheDialog(self.iface, self.main_win)
+        t2_done = threading.Event()
+        delivered = []
+        errors = []
+        loop = QEventLoop()
+
+        def route_fetch(endpoint, params, **kwargs):
+            q = (params or {}).get("q", "")
+            feat = json.loads(json.dumps(SAMPLE_BAN_FEATURE))
+            if q == "Paris 1":
+                t2_done.wait(timeout=1.0)
+                feat["properties"]["label"] = "Ancien résultat"
+            else:
+                feat["properties"]["label"] = "Nouveau résultat"
+            return [feat]
+
+        poller = QTimer()
+
+        def _check_done():
+            if not dlg._active_threads:
+                poller.stop()
+                loop.quit()
+
+        poller.timeout.connect(_check_done)
+
+        with patch("api_client.fetch_geocodage_features", side_effect=route_fetch):
+            dlg._start_channel_thread(
+                "ban_search",
+                lambda rid: BANSearchThread("Paris 1", request_id=rid),
+                lambda res: delivered.append(("t1", res[0]["properties"]["label"])),
+                errors.append,
+            )
+            dlg._start_channel_thread(
+                "ban_search",
+                lambda rid: BANSearchThread("Paris 2", request_id=rid),
+                lambda res: (delivered.append(("t2", res[0]["properties"]["label"])), t2_done.set()),
+                lambda e: (errors.append(e), t2_done.set()),
+            )
+            poller.start(20)
+            QTimer.singleShot(3000, loop.quit)
+            loop.exec()
+            poller.stop()
+
+        self.assertEqual(dlg._active_threads, [])
+        self.assertEqual(errors, [])
+        self.assertEqual(delivered, [("t2", "Nouveau résultat")])
+
+        # BatchGeocodeThread.run() réel avec progression (req_id, current, total) et annulation
+        rows = [
+            (["Ligne 1", "75004"], "8 Rue de Rivoli 75004"),
+            (["Trop court", ""], "ab"),
+        ]
+        batch_thread = BatchGeocodeThread(rows, request_id=42)
+        progress_events = []
+        finished_events = []
+        batch_thread.progress.connect(lambda rid, cur, tot: progress_events.append((rid, cur, tot)))
+        batch_thread.results_ready.connect(lambda rid, ok_rows, ko: finished_events.append((rid, ok_rows, ko)))
+
+        with patch("api_client.fetch_geocodage_features", return_value=[SAMPLE_BAN_FEATURE]):
+            batch_thread.run()
+
+        self.assertEqual(progress_events, [(42, 1, 2), (42, 2, 2)])
+        self.assertEqual(len(finished_events), 1)
+        self.assertEqual(finished_events[0][0], 42)
+        self.assertEqual(len(finished_events[0][1]), 1)
+        self.assertEqual(finished_events[0][2], 1)
+
+        # cancel_batch_geocode incrémente _req_seq pour bloquer les progress résiduels
+        before_seq = dlg._req_seq.get("batch_geocode", 0)
+        dlg.importRunButton.setEnabled(False)
+        dlg.cancel_batch_geocode()
+        self.assertGreater(dlg._req_seq.get("batch_geocode", 0), before_seq)
+        self.assertTrue(dlg.importRunButton.isEnabled())
+
+        dlg.cleanup()
+        self.assertTrue(dlg._is_cleaned_up)
+        self.assertFalse(dlg.has_running_threads())
+        dlg.close()
+
+    def test_17_import_multiline_csv_single_col_and_spatial_multisel(self):
+        """Vérifie CSV multi-lignes, colonne unique avec espaces et sélection spatiale multi-entités."""
+        from recherche_dialog import RechercheDialog
+        dlg = RechercheDialog(self.iface, self.main_win)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. CSV multi-ligne entre guillemets
+            ml_path = os.path.join(tmp, "multiline.csv")
+            with open(ml_path, "w", encoding="utf-8", newline="") as fh:
+                fh.write('Nom;Adresse;X;Y\n"Jean\nDupont";"8 Rue de Rivoli";2.3522;48.8566\n')
+            dlg.importFilePath.setText(ml_path)
+            dlg.parse_import_file(ml_path)
+            dlg.run_import_layer()
+            lyr_ml = QgsProject.instance().mapLayersByName("Import_multiline")
+            self.assertTrue(lyr_ml)
+            self.assertEqual(lyr_ml[0].featureCount(), 1)
+            nom_val = next(lyr_ml[0].getFeatures())["Nom"]
+            self.assertIn("Jean\nDupont", str(nom_val).replace("\r\n", "\n"))
+
+            # 2. CSV mono-colonne contenant des espaces (ne doit PAS découper sur ' ')
+            sc_path = os.path.join(tmp, "single_col.csv")
+            with open(sc_path, "w", encoding="utf-8") as fh:
+                fh.write("Adresse\n8 Rue de Rivoli 75004 Paris\n")
+            dlg.importFilePath.setText(sc_path)
+            dlg.parse_import_file(sc_path)
+            self.assertEqual(dlg.importColAddr.count(), 1)
+            self.assertEqual(dlg.importColAddr.currentText(), "Adresse")
+
+        # 3. Sélection spatiale multi-entités (2 adresses distinctes)
+        p1 = json.loads(json.dumps(SAMPLE_BAN_FEATURE))
+        p2 = json.loads(json.dumps(SAMPLE_BAN_FEATURE))
+        p2["geometry"]["coordinates"] = [2.3600, 48.8600]
+        it1 = QListWidgetItem("Adresse 1")
+        it1.setData(USER_ROLE, p1)
+        it2 = QListWidgetItem("Adresse 2")
+        it2.setData(USER_ROLE, p2)
+        dlg.resultsListWidget.addItem(it1)
+        dlg.resultsListWidget.addItem(it2)
+        it1.setSelected(True)
+        it2.setSelected(True)
+        dlg.tabWidget.setCurrentWidget(dlg.tabBAN)
+        dlg.on_selection_changed()
+        self.assertIn("2 entités sélectionnées", dlg.geomStatsLabel.text())
+
+        target = QgsVectorLayer("Point?crs=EPSG:4326", "Cible_Multi", "memory")
+        pr = target.dataProvider()
+        f1 = QgsFeature()
+        f1.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(2.3522, 48.8566)))
+        f2 = QgsFeature()
+        f2.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(2.3600, 48.8600)))
+        f3 = QgsFeature()
+        f3.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(2.4000, 48.9000)))
+        pr.addFeatures([f1, f2, f3])
+        target.updateExtents()
+        QgsProject.instance().addMapLayer(target)
+        self.iface._active_layer = target
+
+        dlg.perform_spatial_selection()
+        self.assertEqual(target.selectedFeatureCount(), 2)
+        dlg.close()
+
+    @unittest.skipIf(
+        "--offline" in sys.argv or os.environ.get("GEOBAN_OFFLINE") == "1",
+        "Test réseau ignoré en mode hors-ligne (--offline / GEOBAN_OFFLINE=1)",
+    )
+    def test_18_live_endpoints_smoke(self):
         """Vérifie en conditions réelles les endpoints Géoplateforme IGN, APICarto et Panoramax."""
         from api_client import BANSearchThread, CadastreSearchThread, ReverseGeocodingThread, StreetSnapThread
         ban_res, ban_err = [], []
