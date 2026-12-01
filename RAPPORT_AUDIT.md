@@ -14,7 +14,7 @@
 - `api_client.py` : client HTTPS (`QgsBlockingNetworkRequest`), cache mémoire LRU/TTL, validation INSEE/PLM et threads `QThread` annulables (`BANSearchThread`, `CadastreSearchThread`, `ReverseGeocodingThread`, `StreetSnapThread`, `BatchGeocodeThread`).
 - `ban_locator_filter.py` : filtre de recherche rapide dans la barre Locator globale QGIS (préfixe `ban`).
 - `recherche_dialog.py` & `recherche_dialog_base.ui` : dialogue principal multi-onglets, outils SIG, coordonnées/conversion, import/géocodage en lot, identification cartographique, historique, paramètres, aide et exports.
-- `metadata.txt`, `README.md`, `LICENSE`, `CHANGELOG.md`, `ROADMAP.md`, `RAPPORT_AUDIT.md`, `RAPPORT_TESTS.md`, `tests/test_geoban_france.py`, et ressources PNG (`icon.png`, `adresse.png`, `parcelle.png`, `parametres.png`, `help.png`).
+- `metadata.txt`, `README.md`, `LICENSE`, `CHANGELOG.md`, `ROADMAP.md`, `PLAN_MAINTENANCE.md`, `CHECKLIST_PUBLICATION.md`, `RAPPORT_AUDIT.md`, `RAPPORT_TESTS.md`, `tests/test_geoban_france.py`, et ressources PNG (`icon.png`, `adresse.png`, `parcelle.png`, `parametres.png`, `help.png`).
 
 ### 1.2 Éléments hors plugin conservés sur disque (ignorés par Git)
 - Dossiers historiques `v4/` à `v22/`, `GeoBan France v1.0.0/`, archives `*.zip`, jeux de test `*.csv`, `photos/`, `geoban_france/` (copie miroir locale), `flight_alert_tracker.py` (script autonome sans lien avec QGIS) et `symbology-style.db` (base de styles non utilisée, désormais désindexée de Git et ajoutée au `.gitignore`).
@@ -23,7 +23,7 @@
 
 ## 2. Tableau récapitulatif des anomalies détectées et corrigées
 
-| ID | Gravité | Fichier | Ligne(s) | Description | Impact utilisateur | Correctif appliqué | Statut |
+| ID | Gravité | Fichier | Ligne(s) (v1.3) | Description | Impact utilisateur | Correctif appliqué | Statut |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | A-01 | **Critique** | `recherche_france.py` | 8 | Import de `QAction` depuis `QtWidgets` | `ImportError` potentiel sous Qt6 / PyQt6 | Import `QtGui.QAction` avec repli `QtWidgets.QAction` | **Corrigé** |
 | A-02 | **Critique** | `api_client.py`, `recherche_dialog.py` | 31-146 / 515-733 | `thread.quit(); thread.wait()` sans `exec()` ni `QgsFeedback` | Gel de l'UI QGIS lors des saisies rapides | Remplacé par `QgsFeedback.cancel()` + canaux `_start_channel_thread` sans `wait()` bloquant | **Corrigé** |
@@ -44,6 +44,22 @@
 | A-17 | **Mineur** | `recherche_dialog.py` | 1261, 2157, 2207, 1686 | `setCenter()` dans `paint()`, bouton Identifier non restauré, `identifier_open_street_view` orphelin, `makeValid()` systématique | Surconsommation CPU, libellé figé, lenteur sélection spatiale | Nettoyage `paint()`, restauration texte bouton, câblage boutons, `QgsGeometryEngine.prepareGeometry()` | **Corrigé** |
 | A-18 | **Mineur** | `recherche_dialog.py`, `recherche_dialog_base.ui` | divers | `detailsLabel` sans `PlainText`, URLs via f-string/`webbrowser`, `<tabstops>` absent, infobulles rares, anglicismes et fautes mineures | Risque RichText mineur, ergonomie clavier perfectible | `Qt_PlainText`, `urlencode` + `QDesktopServices`, `<tabstops>`, infobulles, français soigné | **Corrigé** |
 | A-19 | **Mineur** | `LICENSE`, `metadata.txt`, `README.md`, `.gitignore` | — | `LICENSE` GPL v2 tronqué, changelog v1.2 inexact, `README.md` périmé, `symbology-style.db` suivi sans usage | Non-conformité documentaire et licence | `LICENSE` complet, doc/changelog alignés, `symbology-style.db` retiré de Git et ignoré | **Corrigé** |
+
+---
+
+## 2 bis. Durcissement complémentaire (Jalons 1 à 5 — Revue multi-rôles)
+
+À l'issue de la revue croisée **Critic / Challenger**, **Security Auditor** et **UX Writer** sur la v1.4.0 initiale, les ajustements suivants ont été validés et intégrés :
+
+| ID | Origine | Fichier(s) | Anomalie / Amélioration | Correctif appliqué | Statut |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| H-01 | **Security** | `api_client.py` | Redirection HTTP automatique potentielle hors hôte autorisé et `panoramax.ign.fr` inutilisé dans `ALLOWED_HOSTS` | `ALLOWED_HOSTS` réduit aux 4 hôtes actifs, rejet identifiants/port non-443, `RedirectPolicy.ManualRedirectPolicy`, vérification `reply.url()` après réponse | **Corrigé** |
+| H-02 | **Security / Critic** | `api_client.py` | HTTP 400 / 429 déclenchant à tort un repli vers BAN legacy ; pause lot non interruptible | `NonRetryableAPIError` sans repli sur HTTP 400/429, validation `math.isfinite` des coordonnées, `_interruptible_pause` par tranches de 10 ms | **Corrigé** |
+| H-03 | **Critic** | `api_client.py`, `recherche_dialog.py` | Signal `progress` de `BatchGeocodeThread` sans `request_id` et `cancel_batch_geocode()` sans incrément `_req_seq` | `progress = pyqtSignal(int, int, int)` filtré par `_req_seq` + incrément dans `cancel_batch_geocode()` | **Corrigé** |
+| H-04 | **Critic** | `recherche_dialog.py`, `recherche_france.py` | `cleanup()` ne gardant pas `_req_seq`, références `tool.dialog` fortes, `unload()` sans garde `has_running_threads()` | Incrément `_req_seq`, `wait(2500)`, mise à `None` de `tool.dialog`, garde `has_running_threads()` avant `deleteLater()` | **Corrigé** |
+| H-05 | **Critic** | `recherche_dialog.py` | CSV multi-lignes cassé par `splitlines()`, faux séparateur `' '`, `importRunButton` restant actif après erreur Excel, `auto_detect_crs_from_data` piégé par un point `(0,0)` | `io.StringIO` pour `csv.reader`, retrait de `' '` des séparateurs auto-détectés, désactivation préalable de `importRunButton`, seuil 90 % ignorant `(0,0)` | **Corrigé** |
+| H-06 | **Critic** | `recherche_dialog.py` | KML mixte et `MultiPolygon`, `map_item.setCrs()` absent en mise en page, `zone=61` à `lon=180`, `isEmpty()` après `makeValid()`, `boundingRect()` de `dynaLocationMarker` sans marge | `MultiPolygon` + `NameField=Label` + séparation KML mixte, `map_item.setCrs(canvas_crs)`, `zone` bornée `[1, 60]`, garde `isEmpty()`, marge 4 px | **Corrigé** |
+| H-07 | **UX / Accessibilité** | `recherche_dialog.py`, `recherche_dialog_base.ui`, `ban_locator_filter.py` | Fuite de sélection entre onglets, préfixe `1.`/`2.` obsolète, `<buddy>`/`<tabstops>` incomplets, zoom Locator figé, `QMessageBox` pendant la frappe BAN/Cadastre | Résolution stricte par onglet actif, `<buddy>` et `<tabstops>` complets, `QSettings('geoban/zoom_level')`, messages non bloquants dans la liste et `messageBar()`, aide enrichie | **Corrigé** |
 
 ---
 
