@@ -309,10 +309,10 @@ def detect_csv_delimiter_from_text(text):
         counts = []
         try:
             reader = csv.reader(io.StringIO("\n".join(lines)), delimiter=delim)
-            for row in reader:
-                counts.append(len(row))
-        except Exception:
-            continue
+            counts = [len(row) for row in reader]
+        except csv.Error as exc:
+            QgsMessageLog.logMessage(f"GeoBan France - Détection séparateur CSV ({delim}) : {exc}", "GeoBan France", Qgis_Info)
+            counts = []
         if not counts or max(counts) <= 1:
             continue
         consistent = 1 if len(set(counts)) == 1 else 0
