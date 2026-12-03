@@ -27,6 +27,7 @@ ALLOWED_HOSTS = frozenset({
     'api-adresse.data.gouv.fr',
     'apicarto.ign.fr',
     'api.panoramax.xyz',
+    'geo.api.gouv.fr',
 })
 
 GEOPF_SEARCH_URL = 'https://data.geopf.fr/geocodage/search'
@@ -35,6 +36,7 @@ BAN_LEGACY_SEARCH_URL = 'https://api-adresse.data.gouv.fr/search/'
 BAN_LEGACY_REVERSE_URL = 'https://api-adresse.data.gouv.fr/reverse/'
 APICARTO_PARCELLE_URL = 'https://apicarto.ign.fr/api/cadastre/parcelle'
 PANORAMAX_SEARCH_URL = 'https://api.panoramax.xyz/api/search'
+GEOAPI_COMMUNES_URL = 'https://geo.api.gouv.fr/communes'
 
 USER_AGENT = b'GeoBan-France-QGIS/1.4.0'
 INSEE_PATTERN = re.compile(r'^(?:\d{5}|2[AB]\d{3})$')
@@ -198,15 +200,16 @@ def safe_urlopen(url_str, timeout=10000, feedback=None, force_refresh=False):
     return text
 
 
-def fetch_json_checked(url_str, timeout=10000, feedback=None, force_refresh=False):
-    """Télécharge et valide une réponse JSON objet/GeoJSON."""
+def fetch_json_checked(url_str, timeout=10000, feedback=None, force_refresh=False, allow_list=False):
+    """Télécharge et valide une réponse JSON objet/GeoJSON (ou tableau si allow_list=True)."""
     text = safe_urlopen(url_str, timeout=timeout, feedback=feedback, force_refresh=force_refresh)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"Réponse JSON invalide reçue du serveur : {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError("Format de réponse inattendu (objet JSON attendu).")
+    allowed_types = (dict, list) if allow_list else (dict,)
+    if not isinstance(data, allowed_types):
+        raise ValueError("Format de réponse JSON inattendu.")
     return data
 
 
@@ -579,3 +582,187 @@ class BatchGeocodeThread(QThread):
         except Exception as exc:
             if not self.feedback.isCanceled():
                 self.error.emit(self.request_id, str(exc))
+
+
+def _format_commune_entry(nom, code, postcodes, dep=''):
+    """Formate une fiche commune normalisée pour autocomplétion et remplissage croisé."""
+    clean_cps = []
+    for cp in postcodes or []:
+        cp_s = str(cp or '').strip()
+        if cp_s and cp_s not in clean_cps:
+            clean_cps.append(cp_s)
+    cp_text = ", ".join(clean_cps[:4]) + ("..." if len(clean_cps) > 4 else "") if clean_cps else "CP n/c"
+    dep_code = dep or (code[:2] if code and not code.startswith('97') else (code[:3] if code else ''))
+    label = f"{nom} ({cp_text} — INSEE {code}" + (f", dép. {dep_code}" if dep_code else "") + ")"
+    return {
+        'nom': nom,
+        'code': code,
+        'codesPostaux': clean_cps,
+        'codeDepartement': dep_code,
+        'label': label,
+    }
+
+
+def _plm_entry_from_insee(code):
+    """Résout localement un code arrondissement PLM (Paris/Lyon/Marseille) vers nom + code postal."""
+    code_u = (code or '').strip().upper()
+    if code_u.startswith('751') and code_u[3:].isdigit():
+        arr = int(code_u[3:])
+        if 1 <= arr <= 20:
+            suffix = '1er' if arr == 1 else f'{arr}e'
+            cps = ['75016', '75116'] if arr == 16 else [f'750{arr:02d}']
+            return _format_commune_entry(f"Paris {suffix} Arrondissement", code_u, cps, '75')
+    if code_u.startswith('6938') and code_u[4:].isdigit():
+        arr = int(code_u[4:])
+        if 1 <= arr <= 9:
+            suffix = '1er' if arr == 1 else f'{arr}e'
+            return _format_commune_entry(f"Lyon {suffix} Arrondissement", code_u, [f'6900{arr}'], '69')
+    if code_u.startswith('132') and code_u[3:].isdigit():
+        arr = int(code_u[3:])
+        if 1 <= arr <= 16:
+            suffix = '1er' if arr == 1 else f'{arr}e'
+            return _format_commune_entry(f"Marseille {suffix} Arrondissement", code_u, [f'130{arr:02d}'], '13')
+    return None
+
+
+def _plm_entry_from_postcode(cp):
+    """Résout un code postal d'arrondissement Paris/Lyon/Marseille vers son arrondissement exact."""
+    cp_s = (cp or '').strip()
+    if not (cp_s.isdigit() and len(cp_s) == 5):
+        return None
+    if cp_s == '75116':
+        return _plm_entry_from_insee('75116')
+    if cp_s.startswith('750'):
+        arr = int(cp_s[3:])
+        if 1 <= arr <= 20:
+            return _plm_entry_from_insee(f'751{arr:02d}')
+    if cp_s.startswith('6900'):
+        arr = int(cp_s[4:])
+        if 1 <= arr <= 9:
+            return _plm_entry_from_insee(f'6938{arr}')
+    if cp_s.startswith('130'):
+        arr = int(cp_s[3:])
+        if 1 <= arr <= 16:
+            return _plm_entry_from_insee(f'132{arr:02d}')
+    return None
+
+
+def _communes_from_geocodage(query_text, limit=15, feedback=None):
+    """Repli sur Géoplateforme/BAN (type=municipality) pour les recherches de communes."""
+    features = fetch_geocodage_features(
+        'search',
+        {'q': query_text, 'type': 'municipality', 'limit': limit},
+        timeout=8000,
+        feedback=feedback,
+    )
+    items = []
+    seen = set()
+    for feat in features:
+        props = feat.get('properties', {})
+        nom = props.get('city') or props.get('name') or props.get('label') or ''
+        code = str(props.get('citycode') or props.get('id') or '').strip().upper()
+        cp = str(props.get('postcode') or '').strip()
+        if not nom or not code or code in seen:
+            continue
+        seen.add(code)
+        items.append(_format_commune_entry(nom, code, [cp] if cp else [], props.get('depcode', '')))
+    return items
+
+
+def fetch_communes(query_text, mode='name', limit=25, timeout=8000, feedback=None):
+    """Recherche des communes françaises par nom, code postal ou code INSEE (GeoAPI + Géoplateforme)."""
+    q = (query_text or '').strip()
+    if not q:
+        return []
+
+    if mode == 'insee':
+        code_u = q.upper()
+        plm = _plm_entry_from_insee(code_u)
+        if plm is not None:
+            return [plm]
+        if not INSEE_PATTERN.match(code_u):
+            return []
+        url = f"{GEOAPI_COMMUNES_URL}?{urllib.parse.urlencode({'code': code_u, 'fields': 'nom,code,codesPostaux,codeDepartement'})}"
+        data = fetch_json_checked(url, timeout=timeout, feedback=feedback, allow_list=True)
+        return [_format_commune_entry(c.get('nom', ''), c.get('code', ''), c.get('codesPostaux', []), c.get('codeDepartement', '')) for c in data if c.get('code')]
+
+    if mode == 'postcode':
+        if q.isdigit() and len(q) == 5:
+            results = []
+            plm = _plm_entry_from_postcode(q)
+            if plm is not None:
+                results.append(plm)
+            params = {'codePostal': q, 'fields': 'nom,code,codesPostaux,codeDepartement', 'limit': min(50, max(limit, 25))}
+            url = f"{GEOAPI_COMMUNES_URL}?{urllib.parse.urlencode(params)}"
+            try:
+                data = fetch_json_checked(url, timeout=timeout, feedback=feedback, allow_list=True)
+            except (RequestCancelledError, NonRetryableAPIError):
+                raise
+            except Exception as err:
+                QgsMessageLog.logMessage(f"GeoBan France - Repli recherche commune par CP : {err}", "GeoBan France", Qgis_Info)
+                data = []
+            seen_codes = {r['code'] for r in results}
+            for c in data:
+                code = str(c.get('code', '')).strip().upper()
+                if code and code not in seen_codes:
+                    # Pour PLM, si l'arrondissement exact est déjà en tête, ignorer la commune parente redondante (75056/69123/13055)
+                    if plm is not None and code in ('75056', '69123', '13055'):
+                        continue
+                    seen_codes.add(code)
+                    results.append(_format_commune_entry(c.get('nom', ''), code, c.get('codesPostaux', []), c.get('codeDepartement', '')))
+            if not results:
+                return _communes_from_geocodage(q, limit=limit, feedback=feedback)
+            return results
+        if q.isdigit() and len(q) >= 2:
+            return _communes_from_geocodage(q, limit=limit, feedback=feedback)
+        return []
+
+    # Mode 'name' (nom de commune)
+    if len(q) < 2:
+        return []
+    params = {'nom': q, 'fields': 'nom,code,codesPostaux,codeDepartement', 'boost': 'population', 'limit': limit}
+    url = f"{GEOAPI_COMMUNES_URL}?{urllib.parse.urlencode(params)}"
+    try:
+        data = fetch_json_checked(url, timeout=timeout, feedback=feedback, allow_list=True)
+        items = [
+            _format_commune_entry(c.get('nom', ''), c.get('code', ''), c.get('codesPostaux', []), c.get('codeDepartement', ''))
+            for c in data if c.get('code')
+        ]
+        if items:
+            return items
+    except (RequestCancelledError, NonRetryableAPIError):
+        raise
+    except Exception as err:
+        QgsMessageLog.logMessage(f"GeoBan France - Repli recherche commune par nom : {err}", "GeoBan France", Qgis_Info)
+    return _communes_from_geocodage(q, limit=limit, feedback=feedback)
+
+
+class CommuneLookupThread(QThread):
+    """Thread annulable de résolution et autocomplétion de communes (Nom, CP, INSEE)."""
+
+    results_ready = pyqtSignal(int, list)
+    error = pyqtSignal(int, str)
+
+    def __init__(self, query_text, mode='name', limit=25, request_id=0, parent=None):
+        super().__init__(parent)
+        self.query_text = query_text
+        self.mode = mode
+        self.limit = limit
+        self.request_id = request_id
+        self.feedback = QgsFeedback()
+
+    def cancel(self):
+        """Annule proprement la recherche de communes."""
+        self.feedback.cancel()
+
+    def run(self):
+        try:
+            items = fetch_communes(self.query_text, mode=self.mode, limit=self.limit, feedback=self.feedback)
+            if not self.feedback.isCanceled():
+                self.results_ready.emit(self.request_id, items)
+        except RequestCancelledError:
+            return
+        except Exception as exc:
+            if not self.feedback.isCanceled():
+                self.error.emit(self.request_id, str(exc))
+

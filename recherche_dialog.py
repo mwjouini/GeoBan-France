@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import re
 import urllib.parse
 
 from osgeo import ogr
@@ -110,20 +111,26 @@ except ImportError:
 try:
     from .api_client import (
         BAN_TYPE_LABELS_FR,
+        INSEE_PATTERN,
         BANSearchThread,
         BatchGeocodeThread,
         CadastreSearchThread,
+        CommuneLookupThread,
         ReverseGeocodingThread,
         StreetSnapThread,
+        normalize_insee_and_arr,
     )
 except (ImportError, ValueError):
     from api_client import (
         BAN_TYPE_LABELS_FR,
+        INSEE_PATTERN,
         BANSearchThread,
         BatchGeocodeThread,
         CadastreSearchThread,
+        CommuneLookupThread,
         ReverseGeocodingThread,
         StreetSnapThread,
+        normalize_insee_and_arr,
     )
 
 # Helpers de compatibilité Qt5 / Qt6 et QGIS 3.x / 4.x
@@ -406,6 +413,53 @@ def open_panoramax_url(lat, lon, pic_id=''):
     QDesktopServices.openUrl(QUrl(url))
 
 
+_GMAPS_PIN_RE = re.compile(r'!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)')
+_GMAPS_AT_RE = re.compile(r'@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)')
+_GMAPS_PAIR_RE = re.compile(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)')
+
+
+def extract_coords_from_google_maps_url(url_text):
+    """Extrait (longitude, latitude) en WGS 84 depuis un lien Google Maps complet."""
+    raw = (url_text or '').strip()
+    if not raw:
+        raise ValueError("Veuillez coller un lien Google Maps.")
+
+    if 'goo.gl' in raw.lower() and '@' not in raw and '!3d' not in raw:
+        raise ValueError(
+            "Lien court détecté (goo.gl). Ouvrez-le dans le navigateur puis copiez l'URL complète contenant « @lat,lon »."
+        )
+
+    lat_s = lon_s = None
+    pin_matches = _GMAPS_PIN_RE.findall(raw)
+    if pin_matches:
+        lat_s, lon_s = pin_matches[-1]
+    else:
+        at_match = _GMAPS_AT_RE.search(raw)
+        if at_match:
+            lat_s, lon_s = at_match.group(1), at_match.group(2)
+        else:
+            parsed = urllib.parse.urlparse(raw)
+            qs = urllib.parse.parse_qs(parsed.query)
+            for key in ('q', 'query', 'll', 'sll', 'center', 'destination', 'viewpoint'):
+                vals = qs.get(key)
+                if not vals:
+                    continue
+                pair_m = _GMAPS_PAIR_RE.search(urllib.parse.unquote(vals[0]))
+                if pair_m:
+                    lat_s, lon_s = pair_m.group(1), pair_m.group(2)
+                    break
+
+    if lat_s is None or lon_s is None:
+        raise ValueError(
+            "Aucune coordonnée GPS trouvée dans ce lien Google Maps (attendu : « @lat,lon », « !3dlat!4dlon » ou « ?q=lat,lon »)."
+        )
+
+    lat_f, lon_f = float(lat_s), float(lon_s)
+    if not (math.isfinite(lat_f) and math.isfinite(lon_f)) or not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        raise ValueError("Les coordonnées extraites du lien Google Maps sont hors limites WGS 84.")
+    return lon_f, lat_f
+
+
 class RechercheDialog(QDialog, FORM_CLASS):
     """Fenêtre principale du plugin GeoBan France."""
 
@@ -413,8 +467,11 @@ class RechercheDialog(QDialog, FORM_CLASS):
         super().__init__(parent)
         self.setupUi(self)
         self.iface = iface
-        self.setMinimumSize(760, 560)
-        self.resize(880, 640)
+        self.setMinimumSize(920, 600)
+        self.resize(980, 660)
+        self.tabWidget.setUsesScrollButtons(False)
+        self.tabWidget.tabBar().setExpanding(False)
+        self.tabWidget.setStyleSheet("QTabBar::tab { padding: 5px 8px; }")
 
         self._active_threads = []
         self._channel_threads = {}
@@ -422,6 +479,9 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self._last_search_list = self.resultsListWidget
         self._import_cache = {}
         self._is_cleaned_up = False
+        self._syncing_loc = False
+        self._loc_maps = {'ban': {}, 'cadastre': {}}
+        self._loc_scopes = {}
 
         self.markers = []
         self.polygon_rubber_bands = []
@@ -448,7 +508,6 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self._build_coords_tab()
         self._build_import_tab()
         self._build_identifier_tab()
-        self._build_history_tab()
         self._build_settings_tab(plugin_dir, settings)
         self._build_help_tab(plugin_dir)
         self._build_bottom_bar()
@@ -512,6 +571,23 @@ class RechercheDialog(QDialog, FORM_CLASS):
     def _build_coords_tab(self):
         self.coords_tab = QWidget()
         self.coords_layout = QVBoxLayout(self.coords_tab)
+
+        self.gmaps_group = QGroupBox("Extraction depuis un lien Google Maps")
+        self.gmaps_row = QHBoxLayout(self.gmaps_group)
+        self.gmapsUrlLineEdit = QLineEdit()
+        self.gmapsUrlLineEdit.setPlaceholderText(
+            "Collez un lien Google Maps (ex. https://www.google.com/maps/@48.8566,2.3522,17z)..."
+        )
+        self.gmapsUrlLineEdit.setToolTip(
+            "Extrait automatiquement Latitude/Longitude en WGS 84 depuis un lien Google Maps puis lance la conversion."
+        )
+        self.gmapsExtractButton = QPushButton("Extraire et convertir")
+        self.gmapsExtractButton.setToolTip("Extrait X/Y du lien et remplit automatiquement le résultat converti.")
+        self.gmapsExtractButton.clicked.connect(self.extract_google_maps_coords)
+        self.gmapsUrlLineEdit.returnPressed.connect(self.extract_google_maps_coords)
+        self.gmapsUrlLineEdit.textChanged.connect(self._on_gmaps_url_changed)
+        self.gmaps_row.addWidget(self.gmapsUrlLineEdit)
+        self.gmaps_row.addWidget(self.gmapsExtractButton)
 
         self.coords_form = QFormLayout()
         self.coordXLineEdit = QLineEdit()
@@ -592,6 +668,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.convertLayout.addWidget(self.convertCoordsButton)
         self.convertLayout.addWidget(self.convertResultFrame)
 
+        self.coords_layout.addWidget(self.gmaps_group)
         self.coords_layout.addLayout(self.coords_form)
         self.coords_layout.addWidget(self.searchCoordsButton)
         self.coords_layout.addWidget(self.convertGroupBox)
@@ -751,29 +828,6 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.tabWidget.addTab(self.identifier_tab, "Identifier")
         self.tabWidget.setTabIcon(self.tabWidget.indexOf(self.identifier_tab), QgsApplication.getThemeIcon("/mActionIdentify.svg"))
 
-    def _build_history_tab(self):
-        self.history_tab = QWidget()
-        self.history_layout = QVBoxLayout(self.history_tab)
-
-        hist_header = QHBoxLayout()
-        hist_label = QLabel("Dernières adresses et parcelles consultées :")
-        self.clearHistoryButton = QPushButton("Vider l'historique")
-        self.clearHistoryButton.setToolTip("Supprime toutes les entrées de l'historique de session.")
-        self.clearHistoryButton.clicked.connect(self.clear_history)
-        hist_header.addWidget(hist_label)
-        hist_header.addStretch()
-        hist_header.addWidget(self.clearHistoryButton)
-
-        self.historyListWidget = QListWidget()
-        self.historyListWidget.setSelectionMode(SelectionMode_Extended)
-        self.historyListWidget.setToolTip("Double-cliquez pour zoomer à nouveau sur un élément consulté.")
-
-        self.history_layout.addLayout(hist_header)
-        self.history_layout.addWidget(self.historyListWidget)
-
-        self.tabWidget.addTab(self.history_tab, "Historique")
-        self.tabWidget.setTabIcon(self.tabWidget.indexOf(self.history_tab), QgsApplication.getThemeIcon("/mActionHistory.svg"))
-
     def _build_settings_tab(self, plugin_dir, settings):
         self.settings_tab = QWidget()
         self.settings_layout = QVBoxLayout(self.settings_tab)
@@ -836,22 +890,23 @@ class RechercheDialog(QDialog, FORM_CLASS):
             f"GeoBan France — Aide rapide (v{version_str})\n"
             "=====================================\n\n"
             "1. Recherche BAN (Adresse)\n"
-            "   - Saisissez au moins 3 caractères (adresse, rue, lieu-dit ou commune).\n"
-            "   - Affinez par lieu-dit/hameau, type, code postal ou code INSEE.\n"
+            "   - Filtrez ou auto-complétez par Commune, Code postal, Code INSEE ou Lieu-dit.\n"
+            "   - Saisissez un code postal ou un code INSEE pour pré-remplir la commune.\n"
             "   - Barre globale QGIS Locator : saisissez « ban <adresse> ».\n\n"
             "2. IGN (Cadastre)\n"
-            "   - Mode Identifiant : code INSEE (ex. 75101, 2A004, 97105), préfixe,\n"
-            "     section et numéro (optionnels). Paris/Lyon/Marseille gérés automatiquement.\n"
-            "   - Modes Adresse / Lieu-dit : saisissez un nom puis cliquez sur un résultat.\n\n"
+            "   - Mode Identifiant : Commune / CP / INSEE (ex. 75101, 2A004, 97105),\n"
+            "     préfixe, section et numéro. Paris/Lyon/Marseille gérés automatiquement.\n"
+            "   - Modes Adresse / Lieu-dit : restreints à la commune choisie si renseignée.\n\n"
             "3. Outils SIG & Exports\n"
             "   - Mesures métriques (métropole et DROM-COM), zone tampon, sélection spatiale,\n"
             "     signet spatial QGIS et mise en page A4 paysage.\n"
             "   - Exports : Couche mémoire, CSV (UTF-8 BOM), KML, GeoJSON et coordonnées.\n\n"
             "4. Coordonnées & Import CSV / Excel\n"
-            "   - Placement et conversion de SCR (détection WGS 84 / Lambert 93 et inversion).\n"
+            "   - Collez un lien Google Maps ou saisissez X/Y (détection WGS 84 / Lambert 93\n"
+            "     et conversion vers tout SCR QGIS).\n"
             "   - Import X/Y (CSV UTF-8/CP1252, Excel multi-feuilles) et géocodage en lot.\n\n"
-            "5. Identifier, Panoramax, Street View & Historique\n"
-            "   - Clic carte combiné (adresse BAN + parcelle IGN) et historique de session.\n"
+            "5. Identifier, Panoramax & Street View\n"
+            "   - Clic carte combiné (adresse BAN + parcelle IGN).\n"
             "   - Panoramax (IGN / OSM) offre une alternative libre à Google Street View.\n"
             "   - Note : la couche de tuiles Street View utilise un flux tiers non officiel.\n\n"
             "Auteur : JOUINI Mohamed Wael (mohamed.wael.jouini@gmail.com)\n"
@@ -983,9 +1038,9 @@ class RechercheDialog(QDialog, FORM_CLASS):
         if hasattr(self, 'lieuDitLineEdit'):
             self.lieuDitLineEdit.textChanged.connect(lambda: self.ban_timer.start(450))
             self.lieuDitLineEdit.returnPressed.connect(self.perform_search_ban)
-        self.postcodeLineEdit.textChanged.connect(lambda: self.ban_timer.start(450))
+        if hasattr(self, 'communeLineEdit'):
+            self.communeLineEdit.returnPressed.connect(self.perform_search_ban)
         self.postcodeLineEdit.returnPressed.connect(self.perform_search_ban)
-        self.citycodeLineEdit.textChanged.connect(lambda: self.ban_timer.start(450))
         self.citycodeLineEdit.returnPressed.connect(self.perform_search_ban)
 
         self.resultsListWidget.itemSelectionChanged.connect(self._on_ban_list_selected)
@@ -994,7 +1049,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         # Connexions Cadastre
         self.searchCadastreButton.clicked.connect(self.perform_search_cadastre)
         for line_edit in (self.inseeLineEdit, self.prefixeLineEdit, self.sectionLineEdit, self.numeroLineEdit):
-            line_edit.textChanged.connect(lambda: self.cadastre_timer.start(500))
+            line_edit.textChanged.connect(lambda: self._on_cadastre_field_edited())
             line_edit.returnPressed.connect(self.perform_search_cadastre)
 
         self.cadastreListWidget.itemSelectionChanged.connect(self._on_cadastre_list_selected)
@@ -1003,10 +1058,6 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.cadastreAddressLineEdit.textChanged.connect(lambda: self.cadastre_address_timer.start(450))
         self.cadastreAddressLineEdit.returnPressed.connect(self.perform_search_cadastre_address_ban)
         self.cadastreAddressListWidget.itemClicked.connect(self.on_cadastre_address_selected)
-
-        # Historique
-        self.historyListWidget.itemSelectionChanged.connect(self._on_history_list_selected)
-        self.historyListWidget.itemDoubleClicked.connect(self.zoom_to_selected)
 
         # Actions partagées
         self.zoomButton.clicked.connect(self.zoom_to_selected)
@@ -1029,9 +1080,9 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self._last_search_list = self.cadastreListWidget
         self.on_selection_changed()
 
-    def _on_history_list_selected(self):
-        self._last_search_list = self.historyListWidget
-        self.on_selection_changed()
+    def _on_cadastre_field_edited(self):
+        if not self._syncing_loc and self.cadastreSearchModeCombo.currentIndex() == 0:
+            self.cadastre_timer.start(500)
 
     # ------------------------------------------------------------------
     # Gestion asynchrone sécurisée des threads (sans blocage UI)
@@ -1074,7 +1125,7 @@ class RechercheDialog(QDialog, FORM_CLASS):
         return thread
 
     # ------------------------------------------------------------------
-    # Autocomplétion
+    # Autocomplétion et résolution croisée Commune / Code postal / INSEE
     # ------------------------------------------------------------------
 
     def setup_autocomplete(self):
@@ -1084,9 +1135,12 @@ class RechercheDialog(QDialog, FORM_CLASS):
             self.lieuDitLineEdit.setCompleter(self.lieu_dit_completer)
             self.lieu_dit_suggest_timer = QTimer(self)
             self.lieu_dit_suggest_timer.setSingleShot(True)
-            self.lieu_dit_suggest_timer.setInterval(350)
+            self.lieu_dit_suggest_timer.setInterval(300)
             self.lieu_dit_suggest_timer.timeout.connect(self.fetch_lieu_dit_suggestions)
             self.lieuDitLineEdit.textChanged.connect(lambda: self.lieu_dit_suggest_timer.start())
+            self.lieu_dit_completer.activated[str].connect(
+                lambda _txt: QTimer.singleShot(0, self.perform_search_ban)
+            )
 
         self.addr_model = QStringListModel(self)
         self.addr_completer = self._create_completer(self.addr_model)
@@ -1094,63 +1148,312 @@ class RechercheDialog(QDialog, FORM_CLASS):
             self.searchLineEdit.setCompleter(self.addr_completer)
             self.addr_suggest_timer = QTimer(self)
             self.addr_suggest_timer.setSingleShot(True)
-            self.addr_suggest_timer.setInterval(350)
+            self.addr_suggest_timer.setInterval(300)
             self.addr_suggest_timer.timeout.connect(self.fetch_address_suggestions)
             self.searchLineEdit.textChanged.connect(lambda: self.addr_suggest_timer.start())
+            self.addr_completer.activated[str].connect(
+                lambda _txt: QTimer.singleShot(0, self.perform_search_ban)
+            )
 
         if hasattr(self, 'cadastreAddressLineEdit'):
             self.cadastre_addr_model = QStringListModel(self)
             self.cadastre_addr_completer = self._create_completer(self.cadastre_addr_model)
             self.cadastreAddressLineEdit.setCompleter(self.cadastre_addr_completer)
+            self.cadastre_addr_suggest_timer = QTimer(self)
+            self.cadastre_addr_suggest_timer.setSingleShot(True)
+            self.cadastre_addr_suggest_timer.setInterval(300)
+            self.cadastre_addr_suggest_timer.timeout.connect(self.fetch_cadastre_address_suggestions)
+            self.cadastreAddressLineEdit.textChanged.connect(lambda: self.cadastre_addr_suggest_timer.start())
+            self.cadastre_addr_completer.activated[str].connect(
+                lambda _txt: QTimer.singleShot(0, self.perform_search_cadastre_address_ban)
+            )
+
+        if hasattr(self, 'communeLineEdit'):
+            self._setup_location_scope('ban', self.communeLineEdit, self.postcodeLineEdit, self.citycodeLineEdit)
+        if hasattr(self, 'cadastreCommuneLineEdit'):
+            self._setup_location_scope('cadastre', self.cadastreCommuneLineEdit, self.cadastrePostcodeLineEdit, self.inseeLineEdit)
 
     def _create_completer(self, model):
         completer = QCompleter(model, self)
         completer.setCaseSensitivity(Qt_CaseInsensitive)
         completer.setFilterMode(Qt_MatchContains)
+        completer.setMaxVisibleItems(12)
         return completer
+
+    def _setup_location_scope(self, scope, commune_edit, postcode_edit, insee_edit):
+        """Configure l'autocomplétion et le remplissage croisé Commune / CP / INSEE."""
+        scope_cfg = {
+            'commune': commune_edit,
+            'postcode': postcode_edit,
+            'insee': insee_edit,
+            'models': {},
+            'completers': {},
+            'timers': {},
+        }
+        widgets = {'name': commune_edit, 'postcode': postcode_edit, 'insee': insee_edit}
+        for kind, widget in widgets.items():
+            model = QStringListModel(self)
+            completer = self._create_completer(model)
+            widget.setCompleter(completer)
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(260)
+            timer.timeout.connect(lambda s=scope, k=kind: self._trigger_location_lookup(s, k))
+            widget.textChanged.connect(lambda _t, s=scope, k=kind, t=timer: self._on_loc_text_changed(s, k, t))
+            completer.activated[str].connect(lambda label, s=scope, k=kind: QTimer.singleShot(0, lambda: self._on_loc_suggestion_picked(s, k, label)))
+            scope_cfg['models'][kind] = model
+            scope_cfg['completers'][kind] = completer
+            scope_cfg['timers'][kind] = timer
+
+        self._loc_scopes[scope] = scope_cfg
+
+    def _on_loc_text_changed(self, scope, kind, timer):
+        if self._syncing_loc:
+            return
+        timer.start()
+
+    def _active_location_filters(self, scope):
+        cfg = self._loc_scopes.get(scope, {})
+        commune = cfg.get('commune').text().strip() if cfg.get('commune') else ''
+        postcode = cfg.get('postcode').text().strip() if cfg.get('postcode') else ''
+        insee = cfg.get('insee').text().strip().upper() if cfg.get('insee') else ''
+        return commune, postcode, insee
+
+    def _trigger_location_lookup(self, scope, kind):
+        if self._is_cleaned_up:
+            return
+        cfg = self._loc_scopes.get(scope)
+        if not cfg:
+            return
+        widget = {'name': cfg['commune'], 'postcode': cfg['postcode'], 'insee': cfg['insee']}[kind]
+        text = widget.text().strip()
+        if not text:
+            return
+        if kind == 'name' and len(text) < 2:
+            return
+        if kind == 'postcode' and (not text.isdigit() or len(text) < 2):
+            return
+        if kind == 'insee' and not INSEE_PATTERN.match(text.upper()):
+            return
+
+        self._start_channel_thread(
+            f'loc_{scope}_{kind}',
+            lambda rid: CommuneLookupThread(text, mode=kind, limit=25, request_id=rid),
+            lambda items, s=scope, k=kind, q=text: self._on_location_lookup_finished(s, k, q, items),
+            self.on_suggestion_error,
+        )
+
+    def _on_loc_suggestion_picked(self, scope, kind, text_val):
+        cfg = self._loc_scopes.get(scope)
+        if not cfg:
+            return
+        entry = self._loc_maps.get(scope, {}).get(text_val)
+        if entry is not None:
+            self._apply_commune_entry(scope, entry, auto_search=True)
+        elif kind == 'postcode' and text_val.isdigit() and len(text_val) == 5:
+            self._apply_location_field_sync(cfg['postcode'], text_val)
+            self._on_location_resolved(scope)
+
+    def _apply_location_field_sync(self, widget, value):
+        widget.setText(value)
+
+    def _apply_commune_entry(self, scope, entry, auto_search=True):
+        """Remplit Commune, Code postal et Code INSEE à partir d'une fiche commune."""
+        cfg = self._loc_scopes.get(scope)
+        if not cfg:
+            return
+        cps = entry.get('codesPostaux') or []
+        current_cp = cfg['postcode'].text().strip()
+        target_cp = current_cp if current_cp in cps else (cps[0] if cps else '')
+
+        self._syncing_loc = True
+        try:
+            cfg['commune'].setText(entry.get('nom', ''))
+            if target_cp:
+                cfg['postcode'].setText(target_cp)
+            cfg['insee'].setText(entry.get('code', ''))
+            if cps:
+                cfg['models']['postcode'].setStringList(cps)
+        finally:
+            self._syncing_loc = False
+
+        if auto_search:
+            self._on_location_resolved(scope)
+
+    def _on_location_resolved(self, scope):
+        if scope == 'ban':
+            self.perform_search_ban()
+        elif scope == 'cadastre':
+            mode = self.cadastreSearchModeCombo.currentIndex()
+            if mode == 0:
+                if self.sectionLineEdit.text().strip() or self.numeroLineEdit.text().strip():
+                    self.perform_search_cadastre()
+            elif len(self.cadastreAddressLineEdit.text().strip()) >= 2:
+                self.perform_search_cadastre_address_ban()
+
+    def _on_location_lookup_finished(self, scope, kind, query_text, items):
+        cfg = self._loc_scopes.get(scope)
+        if not cfg:
+            return
+        labels = []
+        loc_map = self._loc_maps.setdefault(scope, {})
+        for entry in items:
+            lbl = entry.get('label', '')
+            if lbl:
+                labels.append(lbl)
+                loc_map[lbl] = entry
+
+        model = cfg['models'][kind]
+        model.setStringList(labels)
+
+        target_widget = {'name': cfg['commune'], 'postcode': cfg['postcode'], 'insee': cfg['insee']}[kind]
+        completer = cfg['completers'][kind]
+
+        if kind == 'postcode' and query_text.isdigit() and len(query_text) == 5:
+            if len(items) == 1:
+                self._apply_commune_entry(scope, items[0], auto_search=True)
+                return
+            if len(items) > 1:
+                # Si l'utilisateur n'a pas encore choisi l'une des communes du code postal, effacer les champs divergents
+                cur_insee = cfg['insee'].text().strip().upper()
+                valid_codes = {it.get('code') for it in items}
+                if cur_insee and cur_insee not in valid_codes:
+                    self._syncing_loc = True
+                    try:
+                        cfg['commune'].clear()
+                        cfg['insee'].clear()
+                    finally:
+                        self._syncing_loc = False
+                if scope == 'ban' and not self.searchLineEdit.text().strip() and not self.lieuDitLineEdit.text().strip():
+                    self.perform_search_ban()
+        elif kind == 'insee' and items:
+            self._apply_commune_entry(scope, items[0], auto_search=True)
+            return
+
+        if labels and target_widget.hasFocus():
+            completer.complete()
+
+    def _show_completer_if_focused(self, widget, completer, suggestions):
+        if suggestions and widget is not None and widget.hasFocus():
+            completer.complete()
+
+    def _filter_features_by_location(self, scope, features):
+        """Filtre les résultats retournés selon le code INSEE ou code postal actif."""
+        commune, postcode, insee = self._active_location_filters(scope)
+        if not features or not (insee or (postcode and len(postcode) == 5)):
+            return features
+
+        if insee and INSEE_PATTERN.match(insee):
+            base_insee, _ = normalize_insee_and_arr(insee)
+            exact = [
+                f for f in features
+                if str(f.get('properties', {}).get('citycode', '')).strip().upper() == insee
+            ]
+            if exact:
+                return exact
+            parent = [
+                f for f in features
+                if str(f.get('properties', {}).get('citycode', '')).strip().upper() == base_insee
+            ]
+            if parent:
+                return parent
+            if postcode and len(postcode) == 5:
+                return [
+                    f for f in features
+                    if not str(f.get('properties', {}).get('citycode', '')).strip()
+                    and str(f.get('properties', {}).get('postcode', '')).strip() == postcode
+                ]
+            return []
+
+        if postcode and len(postcode) == 5:
+            return [
+                f for f in features
+                if str(f.get('properties', {}).get('postcode', '')).strip() == postcode
+            ]
+        return features
 
     def fetch_lieu_dit_suggestions(self):
         text = self.lieuDitLineEdit.text().strip() if hasattr(self, 'lieuDitLineEdit') else ''
-        if len(text) < 3:
+        commune, postcode, citycode = self._active_location_filters('ban')
+        min_len = 2 if (commune or postcode or citycode) else 3
+        if len(text) < min_len:
             return
-        postcode = self.postcodeLineEdit.text().strip() or None
-        citycode = self.citycodeLineEdit.text().strip() or None
+        q = f"{text} {commune}".strip() if (commune and not postcode and not citycode) else text
+        cp_arg = postcode if (postcode.isdigit() and len(postcode) == 5) else None
+        insee_arg = citycode if INSEE_PATTERN.match(citycode) else None
         self._start_channel_thread(
             'suggest_lieu',
-            lambda rid: BANSearchThread(text, postcode=postcode, citycode=citycode, search_type='locality', limit=10, request_id=rid),
+            lambda rid: BANSearchThread(q, postcode=cp_arg, citycode=insee_arg, search_type='locality', limit=10, request_id=rid),
             self.on_lieu_dit_suggestions_finished,
             self.on_suggestion_error,
         )
 
     def on_lieu_dit_suggestions_finished(self, features):
+        filtered = self._filter_features_by_location('ban', features)
         suggestions = []
-        for feat in features:
+        for feat in filtered:
             props = feat.get('properties', {})
             label = props.get('label') or props.get('name')
             if label and label not in suggestions:
                 suggestions.append(label)
         self.lieu_dit_model.setStringList(suggestions)
+        self._show_completer_if_focused(getattr(self, 'lieuDitLineEdit', None), self.lieu_dit_completer, suggestions)
 
     def fetch_address_suggestions(self):
         text = self.searchLineEdit.text().strip() if hasattr(self, 'searchLineEdit') else ''
-        if len(text) < 3:
+        commune, postcode, citycode = self._active_location_filters('ban')
+        min_len = 2 if (commune or postcode or citycode) else 3
+        if len(text) < min_len:
             return
-        postcode = self.postcodeLineEdit.text().strip() or None
-        citycode = self.citycodeLineEdit.text().strip() or None
+        q = f"{text} {commune}".strip() if (commune and not postcode and not citycode) else text
+        cp_arg = postcode if (postcode.isdigit() and len(postcode) == 5) else None
+        insee_arg = citycode if INSEE_PATTERN.match(citycode) else None
         self._start_channel_thread(
             'suggest_addr',
-            lambda rid: BANSearchThread(text, postcode=postcode, citycode=citycode, limit=10, request_id=rid),
+            lambda rid: BANSearchThread(q, postcode=cp_arg, citycode=insee_arg, limit=10, request_id=rid),
             self.on_address_suggestions_finished,
             self.on_suggestion_error,
         )
 
     def on_address_suggestions_finished(self, features):
+        filtered = self._filter_features_by_location('ban', features)
         suggestions = []
-        for feat in features:
+        for feat in filtered:
             label = feat.get('properties', {}).get('label')
             if label and label not in suggestions:
                 suggestions.append(label)
         self.addr_model.setStringList(suggestions)
+        self._show_completer_if_focused(getattr(self, 'searchLineEdit', None), self.addr_completer, suggestions)
+
+    def fetch_cadastre_address_suggestions(self):
+        text = self.cadastreAddressLineEdit.text().strip() if hasattr(self, 'cadastreAddressLineEdit') else ''
+        commune, postcode, citycode = self._active_location_filters('cadastre')
+        min_len = 2 if (commune or postcode or citycode) else 3
+        if len(text) < min_len:
+            return
+        mode_idx = self.cadastreSearchModeCombo.currentIndex()
+        if mode_idx == 0:
+            return
+        stype = 'locality' if mode_idx == 2 else None
+        q = f"{text} {commune}".strip() if (commune and not postcode and not citycode) else text
+        cp_arg = postcode if (postcode.isdigit() and len(postcode) == 5) else None
+        insee_arg = citycode if INSEE_PATTERN.match(citycode) else None
+        self._start_channel_thread(
+            'suggest_cadastre_addr',
+            lambda rid: BANSearchThread(q, postcode=cp_arg, citycode=insee_arg, search_type=stype, limit=10, request_id=rid),
+            self.on_cadastre_addr_suggestions_finished,
+            self.on_suggestion_error,
+        )
+
+    def on_cadastre_addr_suggestions_finished(self, features):
+        filtered = self._filter_features_by_location('cadastre', features)
+        suggestions = []
+        for feat in filtered:
+            label = feat.get('properties', {}).get('label')
+            if label and label not in suggestions:
+                suggestions.append(label)
+        self.cadastre_addr_model.setStringList(suggestions)
+        self._show_completer_if_focused(getattr(self, 'cadastreAddressLineEdit', None), self.cadastre_addr_completer, suggestions)
 
     def on_suggestion_error(self, err_msg):
         QgsMessageLog.logMessage(f"GeoBan France - Suggestion autocomplétion : {err_msg}", "GeoBan France", Qgis_Info)
@@ -1186,37 +1489,58 @@ class RechercheDialog(QDialog, FORM_CLASS):
     def perform_search_ban(self):
         query = self.searchLineEdit.text().strip()
         lieu_dit = self.lieuDitLineEdit.text().strip() if hasattr(self, 'lieuDitLineEdit') else ''
+        commune, postcode_raw, citycode_raw = self._active_location_filters('ban')
 
         search_types = [None, 'locality', 'street', 'housenumber', 'municipality']
         type_idx = self.banTypeCombo.currentIndex() if hasattr(self, 'banTypeCombo') else 0
         search_type = search_types[type_idx] if type_idx < len(search_types) else None
 
+        postcode = postcode_raw or None
+        citycode = citycode_raw or None
+        if postcode and (not postcode.isdigit() or len(postcode) != 5):
+            self.resultsListWidget.clear()
+            self._add_status_item(self.resultsListWidget, "Code postal incomplet : saisissez 5 chiffres (ex. 44110).")
+            return
+        if citycode and not INSEE_PATTERN.match(citycode):
+            self.resultsListWidget.clear()
+            self._add_status_item(self.resultsListWidget, "Code INSEE commune incomplet : saisissez 5 caractères (ex. 44036 ou 2A004).")
+            return
+
+        has_loc_filter = bool(commune or postcode or citycode)
+        min_len = 2 if has_loc_filter else 3
+
         if not query and lieu_dit:
             query = lieu_dit
             if search_type is None:
                 search_type = 'locality'
-        elif not query and not lieu_dit:
-            self.resultsListWidget.clear()
-            self._add_status_item(self.resultsListWidget, "Saisissez une adresse ou un lieu-dit (3 caractères minimum).")
-            return
         elif query and lieu_dit:
             query = f"{query} {lieu_dit}"
+        elif not query and not lieu_dit:
+            if commune and len(commune) >= 2:
+                query = commune
+                if search_type is None:
+                    search_type = 'municipality'
+            elif postcode:
+                query = postcode
+                if search_type is None:
+                    search_type = 'municipality'
+            elif citycode:
+                self._trigger_location_lookup('ban', 'insee')
+                self.resultsListWidget.clear()
+                self._add_status_item(self.resultsListWidget, "Résolution de la commune depuis le code INSEE...")
+                return
+            else:
+                self.resultsListWidget.clear()
+                self._add_status_item(self.resultsListWidget, "Saisissez une adresse, un lieu-dit, une commune ou un code postal.")
+                return
 
-        if len(query) < 3:
+        if len(query) < min_len:
             self.resultsListWidget.clear()
-            self._add_status_item(self.resultsListWidget, "Saisissez au moins 3 caractères pour lancer la recherche.")
+            self._add_status_item(self.resultsListWidget, f"Saisissez au moins {min_len} caractères pour lancer la recherche.")
             return
 
-        postcode = self.postcodeLineEdit.text().strip() or None
-        citycode = self.citycodeLineEdit.text().strip() or None
-        if postcode and (not postcode.isdigit() or len(postcode) != 5):
-            self.resultsListWidget.clear()
-            self._add_status_item(self.resultsListWidget, "Code postal incomplet : saisissez 5 chiffres (ex. 75001).")
-            return
-        if citycode and len(citycode) < 5:
-            self.resultsListWidget.clear()
-            self._add_status_item(self.resultsListWidget, "Code INSEE commune incomplet : saisissez 5 caractères (ex. 75056).")
-            return
+        if commune and not postcode and not citycode and commune.lower() not in query.lower():
+            query = f"{query} {commune}"
 
         self.searchButton.setEnabled(False)
         self.searchButton.setText("Recherche en cours...")
@@ -1235,11 +1559,12 @@ class RechercheDialog(QDialog, FORM_CLASS):
         self.searchButton.setText("Rechercher")
         self.resultsListWidget.clear()
 
-        if not features:
+        filtered = self._filter_features_by_location('ban', features)
+        if not filtered:
             self._add_status_item(self.resultsListWidget, "Aucun résultat trouvé.")
             return
 
-        for feature in features:
+        for feature in filtered:
             props = feature.get('properties', {})
             label = props.get('label', 'Adresse inconnue')
             context = props.get('context', '')
@@ -1288,10 +1613,19 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
     def perform_search_cadastre_address_ban(self):
         query = self.cadastreAddressLineEdit.text().strip()
-        if len(query) < 3:
+        commune, postcode_raw, citycode_raw = self._active_location_filters('cadastre')
+        has_loc_filter = bool(commune or postcode_raw or citycode_raw)
+        min_len = 2 if has_loc_filter else 3
+
+        if len(query) < min_len:
             self.cadastreAddressListWidget.clear()
-            self._add_status_item(self.cadastreAddressListWidget, "Saisissez au moins 3 caractères.")
+            self._add_status_item(self.cadastreAddressListWidget, f"Saisissez au moins {min_len} caractères.")
             return
+
+        postcode = postcode_raw if (postcode_raw.isdigit() and len(postcode_raw) == 5) else None
+        citycode = citycode_raw if INSEE_PATTERN.match(citycode_raw) else None
+        if commune and not postcode and not citycode and commune.lower() not in query.lower():
+            query = f"{query} {commune}"
 
         mode_idx = self.cadastreSearchModeCombo.currentIndex()
         stype = 'locality' if mode_idx == 2 else None
@@ -1301,19 +1635,20 @@ class RechercheDialog(QDialog, FORM_CLASS):
 
         self._start_channel_thread(
             'cadastre_ban',
-            lambda rid: BANSearchThread(query, search_type=stype, limit=15, request_id=rid),
+            lambda rid: BANSearchThread(query, postcode=postcode, citycode=citycode, search_type=stype, limit=15, request_id=rid),
             self.on_cadastre_address_ban_list_finished,
             self.on_cadastre_error,
         )
 
     def on_cadastre_address_ban_list_finished(self, features):
         self.cadastreAddressListWidget.clear()
-        if not features:
+        filtered = self._filter_features_by_location('cadastre', features)
+        if not filtered:
             self._add_status_item(self.cadastreAddressListWidget, "Aucune adresse correspondante.")
             return
 
         suggestions = []
-        for feature in features:
+        for feature in filtered:
             label = feature.get('properties', {}).get('label', 'Sans libellé')
             if label and label not in suggestions:
                 suggestions.append(label)
@@ -1422,13 +1757,12 @@ class RechercheDialog(QDialog, FORM_CLASS):
         mapping = {
             self.tabBAN: self.resultsListWidget,
             self.tabCadastre: self.cadastreListWidget,
-            self.history_tab: self.historyListWidget,
         }
 
         if current_widget in mapping:
             return [it for it in mapping[current_widget].selectedItems() if it.data(Qt_UserRole)]
 
-        ordered_lists = [self._last_search_list, self.resultsListWidget, self.cadastreListWidget, self.historyListWidget]
+        ordered_lists = [self._last_search_list, self.resultsListWidget, self.cadastreListWidget]
         seen = set()
         for lw in ordered_lists:
             if lw is None or id(lw) in seen:
@@ -1505,12 +1839,8 @@ class RechercheDialog(QDialog, FORM_CLASS):
             self.detailsLabel.setText("")
 
     # ------------------------------------------------------------------
-    # Historique, repères et zoom carte
+    # Repères et zoom carte
     # ------------------------------------------------------------------
-
-    def clear_history(self):
-        self.historyListWidget.clear()
-        self.on_selection_changed()
 
     def toggle_animations(self, state):
         self.animations_enabled = bool(state)
@@ -1589,16 +1919,6 @@ class RechercheDialog(QDialog, FORM_CLASS):
         selected_items = self.get_selected_items()
         if not selected_items:
             return
-
-        current_widget = self.tabWidget.currentWidget()
-        if current_widget in (self.tabBAN, self.tabCadastre) and len(selected_items) == 1:
-            item = selected_items[0]
-            if self.historyListWidget.count() == 0 or self.historyListWidget.item(0).text() != item.text():
-                new_item = QListWidgetItem(item.text())
-                new_item.setData(Qt_UserRole, item.data(Qt_UserRole))
-                self.historyListWidget.insertItem(0, new_item)
-                if self.historyListWidget.count() > 30:
-                    self.historyListWidget.takeItem(30)
 
         self._redraw_selection_markers(adjust_zoom=True)
 
@@ -1781,8 +2101,6 @@ class RechercheDialog(QDialog, FORM_CLASS):
             base_name = "Adresse GeoBan"
         elif current_widget == self.tabCadastre:
             base_name = "Parcelle GeoBan"
-        elif current_widget == self.history_tab:
-            base_name = "Historique GeoBan"
         else:
             base_name = "Sélection GeoBan"
 
@@ -2412,10 +2730,15 @@ class RechercheDialog(QDialog, FORM_CLASS):
             'cadastre_address_timer',
             'lieu_dit_suggest_timer',
             'addr_suggest_timer',
+            'cadastre_addr_suggest_timer',
         ):
             timer = getattr(self, timer_attr, None)
             if timer is not None:
                 timer.stop()
+
+        for scope_cfg in self._loc_scopes.values():
+            for loc_timer in scope_cfg.get('timers', {}).values():
+                loc_timer.stop()
 
         for thread in list(self._active_threads):
             if hasattr(thread, 'cancel'):
@@ -2457,6 +2780,45 @@ class RechercheDialog(QDialog, FORM_CLASS):
         else:
             self.coordAutoStatusLabel.setText("Système : sélection manuelle active")
             self.coordAutoStatusLabel.setStyleSheet("color: #666666;")
+
+    def _apply_extracted_wgs84_coords(self, lon_f, lat_f):
+        self.coordXLineEdit.blockSignals(True)
+        self.coordYLineEdit.blockSignals(True)
+        try:
+            self.coordXLineEdit.setText(f"{lon_f:.7f}")
+            self.coordYLineEdit.setText(f"{lat_f:.7f}")
+        finally:
+            self.coordXLineEdit.blockSignals(False)
+            self.coordYLineEdit.blockSignals(False)
+        self.coordProjSelector.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        if self.coordAutoCrsCheckBox.isChecked():
+            self.auto_detect_coords_crs()
+        self.convert_coordinates()
+
+    def _on_gmaps_url_changed(self, text):
+        raw = (text or '').strip()
+        if not any(tok in raw for tok in ('@', '!3d', 'q=', 'query=', 'll=')):
+            return
+        try:
+            lon_f, lat_f = extract_coords_from_google_maps_url(raw)
+        except ValueError:
+            return
+        self._apply_extracted_wgs84_coords(lon_f, lat_f)
+
+    def extract_google_maps_coords(self):
+        try:
+            lon_f, lat_f = extract_coords_from_google_maps_url(self.gmapsUrlLineEdit.text())
+        except ValueError as err:
+            QMessageBox.warning(self, "Lien Google Maps", str(err))
+            return
+        self._apply_extracted_wgs84_coords(lon_f, lat_f)
+        if self.iface and self.iface.messageBar():
+            self.iface.messageBar().pushMessage(
+                "Coordonnées extraites",
+                f"WGS 84 : Lon = {lon_f:.6f}, Lat = {lat_f:.6f} (converties vers {self.convertProjSelector.crs().authid()}).",
+                level=Qgis_Success,
+                duration=4,
+            )
 
     def auto_detect_coords_crs(self):
         if not hasattr(self, 'coordAutoCrsCheckBox') or not self.coordAutoCrsCheckBox.isChecked():

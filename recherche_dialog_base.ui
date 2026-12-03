@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>880</width>
-    <height>640</height>
+    <width>980</width>
+    <height>660</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -52,32 +52,42 @@
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_BAN_filters">
          <item>
-          <widget class="QLineEdit" name="lieuDitLineEdit">
+          <widget class="QLineEdit" name="communeLineEdit">
            <property name="placeholderText">
-            <string>Lieu-dit / hameau...</string>
+            <string>Commune (ex. Lyon, Ajaccio)...</string>
            </property>
            <property name="toolTip">
-            <string>Filtrer ou rechercher un lieu-dit ou hameau spécifique.</string>
+            <string>Filtrer par nom de commune (avec suggestions et remplissage automatique CP / INSEE).</string>
            </property>
           </widget>
          </item>
          <item>
           <widget class="QLineEdit" name="postcodeLineEdit">
            <property name="placeholderText">
-            <string>Code postal (ex. 75001)</string>
+            <string>Code postal (ex. 44110)</string>
            </property>
            <property name="toolTip">
-            <string>Filtre optionnel sur 5 chiffres du code postal.</string>
+            <string>Filtre code postal (propose les communes associées et remplit Commune / Code INSEE).</string>
            </property>
           </widget>
          </item>
          <item>
           <widget class="QLineEdit" name="citycodeLineEdit">
            <property name="placeholderText">
-            <string>Code INSEE commune (ex. 75056)</string>
+            <string>Code INSEE (ex. 44036)</string>
            </property>
            <property name="toolTip">
-            <string>Filtre optionnel sur le code INSEE de la commune (ex. 75056 ou 2A004).</string>
+            <string>Filtre code INSEE commune (remplit automatiquement Commune et Code postal).</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLineEdit" name="lieuDitLineEdit">
+           <property name="placeholderText">
+            <string>Lieu-dit / hameau...</string>
+           </property>
+           <property name="toolTip">
+            <string>Filtrer ou rechercher un lieu-dit ou hameau spécifique.</string>
            </property>
           </widget>
          </item>
@@ -109,6 +119,52 @@
         </widget>
        </item>
        <item>
+        <widget class="QWidget" name="cadastreLocationWidget">
+         <layout class="QHBoxLayout" name="horizontalLayout_Cadastre_Loc">
+          <property name="leftMargin"><number>0</number></property>
+          <property name="topMargin"><number>0</number></property>
+          <property name="rightMargin"><number>0</number></property>
+          <property name="bottomMargin"><number>0</number></property>
+          <item>
+           <widget class="QLabel" name="labelCadastreCommune">
+            <property name="text"><string>Commune :</string></property>
+            <property name="buddy"><cstring>cadastreCommuneLineEdit</cstring></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="cadastreCommuneLineEdit">
+            <property name="placeholderText"><string>Nom de commune (ex. Paris 1er, Ajaccio)...</string></property>
+            <property name="toolTip"><string>Saisissez un nom de commune puis choisissez dans la liste pour remplir CP et INSEE.</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelCadastrePostcode">
+            <property name="text"><string>Code postal :</string></property>
+            <property name="buddy"><cstring>cadastrePostcodeLineEdit</cstring></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="cadastrePostcodeLineEdit">
+            <property name="placeholderText"><string>Ex. 75001 ou 44110</string></property>
+            <property name="toolTip"><string>Remplit automatiquement la commune et le code INSEE (ou propose les communes liées).</string></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLabel" name="labelInsee">
+            <property name="text"><string>Code INSEE :</string></property>
+            <property name="buddy"><cstring>inseeLineEdit</cstring></property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QLineEdit" name="inseeLineEdit">
+            <property name="placeholderText"><string>Ex. 75101 ou 2A004</string></property>
+            <property name="toolTip"><string>Code INSEE sur 5 caractères (Paris, Lyon et Marseille gérés automatiquement).</string></property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
         <widget class="QWidget" name="cadastreAddressWidget">
          <layout class="QVBoxLayout" name="verticalLayout_Cadastre_Addr">
           <property name="leftMargin"><number>0</number></property>
@@ -118,7 +174,7 @@
           <item>
            <widget class="QLineEdit" name="cadastreAddressLineEdit">
             <property name="placeholderText"><string>Saisissez une adresse puis cliquez sur un résultat ci-dessous...</string></property>
-            <property name="toolTip"><string>Localise une adresse ou un lieu-dit puis recherche la parcelle cadastrale correspondante.</string></property>
+            <property name="toolTip"><string>Localise une adresse ou un lieu-dit (filtré par commune/CP/INSEE si renseigné) puis recherche la parcelle cadastrale.</string></property>
            </widget>
           </item>
           <item>
@@ -136,26 +192,6 @@
           <property name="topMargin"><number>0</number></property>
           <property name="rightMargin"><number>0</number></property>
           <property name="bottomMargin"><number>0</number></property>
-          <item>
-           <widget class="QLabel" name="labelInsee">
-            <property name="text">
-             <string>Code INSEE :</string>
-            </property>
-            <property name="buddy">
-             <cstring>inseeLineEdit</cstring>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="QLineEdit" name="inseeLineEdit">
-            <property name="placeholderText">
-             <string>Ex. 75101 ou 2A004</string>
-            </property>
-            <property name="toolTip">
-             <string>Code INSEE sur 5 caractères (Paris, Lyon et Marseille gérés automatiquement).</string>
-            </property>
-           </widget>
-          </item>
           <item>
            <widget class="QLabel" name="labelPrefixe">
             <property name="text">
@@ -287,11 +323,14 @@
   <tabstop>tabWidget</tabstop>
   <tabstop>searchLineEdit</tabstop>
   <tabstop>searchButton</tabstop>
-  <tabstop>lieuDitLineEdit</tabstop>
+  <tabstop>communeLineEdit</tabstop>
   <tabstop>postcodeLineEdit</tabstop>
   <tabstop>citycodeLineEdit</tabstop>
+  <tabstop>lieuDitLineEdit</tabstop>
   <tabstop>resultsListWidget</tabstop>
   <tabstop>cadastreSearchModeCombo</tabstop>
+  <tabstop>cadastreCommuneLineEdit</tabstop>
+  <tabstop>cadastrePostcodeLineEdit</tabstop>
   <tabstop>inseeLineEdit</tabstop>
   <tabstop>prefixeLineEdit</tabstop>
   <tabstop>sectionLineEdit</tabstop>
