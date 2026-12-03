@@ -97,6 +97,7 @@ SAMPLE_BAN_FEATURE = {
         "label": "8 Rue de Rivoli 75004 Paris",
         "context": "75, Paris, Île-de-France",
         "postcode": "75004",
+        "citycode": "75104",
         "city": "Paris",
         "type": "housenumber",
         "distance": 4,
@@ -158,15 +159,23 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         self.assertEqual(len(self.iface.locator_filters), 0)
 
     def test_03_dialog_tabs_and_kml_visibility(self):
-        """Vérifie les 9 onglets, le bouton Exporter KML visible et la séparation Historique/Identifier."""
+        """Vérifie les 8 onglets visibles, le bouton KML, l'absence d'Historique et les nouveaux champs."""
         from recherche_dialog import RechercheDialog
         dlg = RechercheDialog(self.iface, self.main_win)
         titles = [dlg.tabWidget.tabText(i) for i in range(dlg.tabWidget.count())]
         self.assertEqual(
             titles,
-            ["BAN (Adresse)", "IGN (Cadastre)", "Outils SIG", "Coordonnées", "Import", "Identifier", "Historique", "Paramètres", "Aide"],
+            ["BAN (Adresse)", "IGN (Cadastre)", "Outils SIG", "Coordonnées", "Import", "Identifier", "Paramètres", "Aide"],
         )
+        self.assertFalse(hasattr(dlg, "history_tab"))
+        self.assertFalse(dlg.tabWidget.usesScrollButtons())
+        self.assertGreaterEqual(dlg.width(), 920)
         self.assertNotEqual(dlg.extra_buttons_layout.indexOf(dlg.exportKmlButton), -1)
+        self.assertTrue(hasattr(dlg, "communeLineEdit"))
+        self.assertTrue(hasattr(dlg, "cadastreCommuneLineEdit"))
+        self.assertTrue(hasattr(dlg, "cadastrePostcodeLineEdit"))
+        self.assertTrue(hasattr(dlg, "gmapsUrlLineEdit"))
+        self.assertTrue(hasattr(dlg, "gmapsExtractButton"))
         self.assertTrue(hasattr(dlg, "panoramaxButton"))
         self.assertTrue(hasattr(dlg, "identifierStreetViewButton"))
         self.assertTrue(hasattr(dlg, "identifierPanoramaxButton"))
@@ -258,7 +267,7 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         dlg.close()
 
     def test_08_tab_isolation_and_last_selection_for_tools(self):
-        """Vérifie que l'onglet Identifier ne retourne pas Historique et que Outils SIG cible la sélection active."""
+        """Vérifie l'isolation entre onglets BAN/Cadastre et le ciblage par Outils SIG."""
         from recherche_dialog import RechercheDialog
         dlg = RechercheDialog(self.iface, self.main_win)
 
@@ -277,14 +286,11 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         selected = dlg.get_selected_items()
         self.assertEqual(selected[0].text(), "Parcelle AB 12")
 
-        dlg.tabWidget.setCurrentWidget(dlg.history_tab)
-        self.assertEqual(dlg.get_selected_items(), [])
+        dlg.tabWidget.setCurrentWidget(dlg.tabBAN)
+        self.assertEqual(dlg.get_selected_items()[0].text(), "8 Rue de Rivoli")
 
-        item_hist = QListWidgetItem("Historique 1")
-        item_hist.setData(USER_ROLE, SAMPLE_BAN_FEATURE)
-        dlg.historyListWidget.addItem(item_hist)
-        item_hist.setSelected(True)
-        self.assertEqual(dlg.get_selected_items()[0].text(), "Historique 1")
+        item_addr.setSelected(False)
+        self.assertEqual(dlg.get_selected_items(), [])
         dlg.close()
 
     def test_09_zoom_markers_reject_cleanup_and_poly_stats(self):
@@ -301,7 +307,6 @@ class GeoBanFranceTestSuite(unittest.TestCase):
 
         dlg.zoom_to_selected()
         self.assertEqual(len(dlg.markers), 1)
-        self.assertEqual(dlg.historyListWidget.count(), 1)
 
         # Fermeture par bouton Fermer (reject) -> doit nettoyer les repères
         dlg.closeButton.click()
@@ -360,16 +365,16 @@ class GeoBanFranceTestSuite(unittest.TestCase):
             dlg.export_to_layer()
             self.assertTrue(QgsProject.instance().mapLayersByName("Parcelle GeoBan"))
 
-            # Sélection mixte Point + MultiPolygone depuis Historique -> deux KML + deux couches
+            # Sélection mixte Point + MultiPolygone depuis BAN -> deux KML + deux couches
             item_pt = QListWidgetItem("8 Rue de Rivoli")
             item_pt.setData(USER_ROLE, SAMPLE_BAN_FEATURE)
             item_mp = QListWidgetItem("Parcelle AB 12")
             item_mp.setData(USER_ROLE, evil_cad)
-            dlg.historyListWidget.addItem(item_pt)
-            dlg.historyListWidget.addItem(item_mp)
+            dlg.resultsListWidget.addItem(item_pt)
+            dlg.resultsListWidget.addItem(item_mp)
             item_pt.setSelected(True)
             item_mp.setSelected(True)
-            dlg.tabWidget.setCurrentWidget(dlg.history_tab)
+            dlg.tabWidget.setCurrentWidget(dlg.tabBAN)
 
             mixed_kml = os.path.join(tmp, "mixed.kml")
             with patch.object(QFileDialog, "getSaveFileName", return_value=(mixed_kml, "KML")):
@@ -378,8 +383,8 @@ class GeoBanFranceTestSuite(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(tmp, "mixed_multipolygon.kml")))
 
         dlg.export_to_layer()
-        self.assertTrue(QgsProject.instance().mapLayersByName("Historique GeoBan (Point)"))
-        self.assertTrue(QgsProject.instance().mapLayersByName("Historique GeoBan (MultiPolygon)"))
+        self.assertTrue(QgsProject.instance().mapLayersByName("Adresse GeoBan (Point)"))
+        self.assertTrue(QgsProject.instance().mapLayersByName("Adresse GeoBan (MultiPolygon)"))
         dlg.close()
 
     def test_11_spatial_selection_and_print_layout(self):
@@ -758,13 +763,91 @@ class GeoBanFranceTestSuite(unittest.TestCase):
         self.assertEqual(target.selectedFeatureCount(), 2)
         dlg.close()
 
+    def test_18_commune_sync_ban_cadastre_and_google_maps_coords(self):
+        """Vérifie suggestions/synchro Commune-CP-INSEE (BAN + Cadastre) et extraction de lien Google Maps."""
+        from api_client import _plm_entry_from_postcode, _plm_entry_from_insee
+        from recherche_dialog import RechercheDialog, extract_coords_from_google_maps_url
+
+        # 1. Parsing Google Maps URL (formats multiples)
+        lon1, lat1 = extract_coords_from_google_maps_url("https://www.google.com/maps/@48.856614,2.3522219,17z")
+        self.assertAlmostEqual(lon1, 2.3522219, places=5)
+        self.assertAlmostEqual(lat1, 48.856614, places=5)
+
+        # Pin !3d...!4d... prioritaire sur @caméra
+        lon2, lat2 = extract_coords_from_google_maps_url(
+            "https://www.google.com/maps/place/Paris/@48.85,2.34,15z/data=!3m1!4b1!4m5!3m4!8m2!3d48.855698!4d2.359364"
+        )
+        self.assertAlmostEqual(lon2, 2.359364, places=5)
+        self.assertAlmostEqual(lat2, 48.855698, places=5)
+
+        lon3, lat3 = extract_coords_from_google_maps_url("https://www.google.com/maps/search/?api=1&query=47.7199,-1.3912")
+        self.assertAlmostEqual(lon3, -1.3912, places=4)
+        self.assertAlmostEqual(lat3, 47.7199, places=4)
+
+        with self.assertRaises(ValueError):
+            extract_coords_from_google_maps_url("https://maps.app.goo.gl/abc123")
+
+        dlg = RechercheDialog(self.iface, self.main_win)
+        dlg.gmapsUrlLineEdit.setText("https://www.google.com/maps/@48.8566,2.3522,17z")
+        self.assertAlmostEqual(float(dlg.coordXLineEdit.text()), 2.3522, places=4)
+        self.assertAlmostEqual(float(dlg.coordYLineEdit.text()), 48.8566, places=4)
+        self.assertFalse(dlg.convertResultFrame.isHidden())
+        self.assertGreater(float(dlg.convertResultX.text()), 600000)
+
+        # 2. Synchro CP unique -> remplit Commune et INSEE dans BAN et Cadastre
+        p4 = _plm_entry_from_postcode("75004")
+        self.assertEqual(p4["code"], "75104")
+        with patch.object(dlg, "perform_search_ban") as mock_ban_search:
+            dlg._on_location_lookup_finished("ban", "postcode", "75004", [p4])
+            self.assertEqual(dlg.communeLineEdit.text(), "Paris 4e Arrondissement")
+            self.assertEqual(dlg.citycodeLineEdit.text(), "75104")
+            mock_ban_search.assert_called()
+
+        # 3. Synchro INSEE Corse -> remplit Commune et CP dans Cadastre
+        ajaccio = {"nom": "Ajaccio", "code": "2A004", "codesPostaux": ["20000", "20090"], "codeDepartement": "2A", "label": "Ajaccio (20000, 20090 — INSEE 2A004)"}
+        dlg._on_location_lookup_finished("cadastre", "insee", "2A004", [ajaccio])
+        self.assertEqual(dlg.cadastreCommuneLineEdit.text(), "Ajaccio")
+        self.assertEqual(dlg.cadastrePostcodeLineEdit.text(), "20000")
+
+        # 4. Filtrage strict BAN par citycode sélectionné
+        other_feat = json.loads(json.dumps(SAMPLE_BAN_FEATURE))
+        other_feat["properties"]["citycode"] = "99999"
+        other_feat["properties"]["label"] = "Autre commune"
+        dlg.on_ban_search_finished([SAMPLE_BAN_FEATURE, other_feat])
+        self.assertEqual(dlg.resultsListWidget.count(), 1)
+        self.assertIn("Rivoli", dlg.resultsListWidget.item(0).text())
+
+        # 5. Cadastre mode Adresse utilise bien postcode + citycode actifs
+        dlg.cadastreSearchModeCombo.setCurrentIndex(1)
+        dlg.cadastreCommuneLineEdit.setText("Ajaccio")
+        dlg.cadastrePostcodeLineEdit.setText("20000")
+        dlg.inseeLineEdit.setText("2A004")
+        dlg.cadastreAddressLineEdit.setText("Fesch")
+        with patch("recherche_dialog.BANSearchThread") as mock_thread_cls:
+            mock_inst = MagicMock()
+            mock_thread_cls.return_value = mock_inst
+            dlg.perform_search_cadastre_address_ban()
+            args, kwargs = mock_thread_cls.call_args
+            self.assertEqual(kwargs.get("postcode"), "20000")
+            self.assertEqual(kwargs.get("citycode"), "2A004")
+
+        # 6. PLM INSEE helper
+        self.assertEqual(_plm_entry_from_insee("69383")["codesPostaux"], ["69003"])
+        dlg.close()
+
     @unittest.skipIf(
         "--offline" in sys.argv or os.environ.get("GEOBAN_OFFLINE") == "1",
         "Test réseau ignoré en mode hors-ligne (--offline / GEOBAN_OFFLINE=1)",
     )
-    def test_18_live_endpoints_smoke(self):
-        """Vérifie en conditions réelles les endpoints Géoplateforme IGN, APICarto et Panoramax."""
-        from api_client import BANSearchThread, CadastreSearchThread, ReverseGeocodingThread, StreetSnapThread
+    def test_19_live_endpoints_smoke(self):
+        """Vérifie en conditions réelles Géoplateforme IGN, GeoAPI communes, APICarto et Panoramax."""
+        from api_client import BANSearchThread, CadastreSearchThread, ReverseGeocodingThread, StreetSnapThread, fetch_communes
+        communes_cp = fetch_communes("44110", mode="postcode")
+        self.assertGreater(len(communes_cp), 1)
+        self.assertTrue(any(c["nom"] == "Châteaubriant" and c["code"] == "44036" for c in communes_cp))
+        communes_insee = fetch_communes("2A004", mode="insee")
+        self.assertEqual(communes_insee[0]["nom"], "Ajaccio")
+
         ban_res, ban_err = [], []
         t1 = BANSearchThread("8 Rue de Rivoli Paris")
         t1.results_ready.connect(lambda _id, f: ban_res.extend(f))
