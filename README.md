@@ -14,8 +14,8 @@
 ## Fonctionnalités
 
 ### Recherche d'adresses et de parcelles
-- **BAN (Adresse)** : recherche d'adresses, voies, lieux-dits/hameaux et communes avec autocomplétion, filtrage par type de lieu, code postal et code INSEE commune.
-- **IGN (Cadastre)** : recherche de parcelles par identifiant (INSEE, préfixe, section, numéro avec prise en charge automatique des arrondissements de Paris, Lyon et Marseille ainsi que la Corse `2A`/`2B` et les DROM-COM `97x`), par adresse ou par lieu-dit.
+- **BAN (Adresse)** : recherche d'adresses, voies, lieux-dits/hameaux et communes avec suggestions et remplissage automatique croisé **Commune / Code postal / Code INSEE** (via Géoplateforme IGN et `geo.api.gouv.fr`) et filtrage strict sur la commune choisie.
+- **IGN (Cadastre)** : recherche de parcelles par identifiant (Commune, Code postal, Code INSEE, préfixe, section, numéro avec arrondissements de Paris, Lyon, Marseille, Corse `2A`/`2B` et DROM-COM `97x`), ou par adresse / lieu-dit restreints à la commune filtrée.
 - **Filtre QGIS Locator** : recherche rapide depuis la barre globale de QGIS avec le préfixe `ban <adresse>` (respecte le niveau d'échelle configuré dans **Paramètres**).
 
 ### Outils SIG, coordonnées et impression
@@ -23,10 +23,10 @@
 - **Zone tampon (Buffer)** : génération de zones de voisinage en couche mémoire dans un SCR métrique adapté (métropole et DROM-COM).
 - **Sélection spatiale** : sélection des entités d'une couche vectorielle active à l'aide d'un moteur géométrique préparé (simple ou multi-sélection).
 - **Mise en page A4 paysage** : création d'un composeur prêt à imprimer avec carte (au SCR du projet), titre, légende, flèche Nord, barre d'échelle adaptative et cartouche de sources.
-- **Signets spatiaux & Historique** : création de signets QGIS et consultation des dernières recherches dans l'onglet dédié **Historique**.
+- **Signets spatiaux** : enregistrement rapide de l'emprise courante dans les signets QGIS.
 
 ### Coordonnées et Import CSV / Excel
-- **Onglet Coordonnées** : placement animé sur la carte avec détection automatique WGS 84 / Lambert 93 (et alerte en cas d'inversion Lat/Lon), plus conversion vers n'importe quel SCR QGIS.
+- **Onglet Coordonnées** : extraction directe des coordonnées GPS en collant un **lien Google Maps** (et conversion immédiate), placement animé sur la carte avec détection automatique WGS 84 / Lambert 93 (alerte d'inversion Lat/Lon), et conversion vers n'importe quel SCR QGIS.
 - **Onglet Import** :
   - **Mode Coordonnées X/Y** : lecture de fichiers CSV (`UTF-8 BOM`, `UTF-8`, `CP1252`, `Latin-1`, cellules multi-lignes, colonne unique) et Excel multi-feuilles (`.xlsx`, `.xls`).
   - **Mode Géocodage d'adresses en lot** : géocodage asynchrone annulable avec barre de progression et création de couche mémoire géolocalisée.

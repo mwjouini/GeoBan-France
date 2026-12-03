@@ -7,7 +7,7 @@ version=1.4.0
 author=JOUINI Mohamed Wael
 email=mohamed.wael.jouini@gmail.com
 license=GPL-2.0-or-later
-about=GeoBan France is a QGIS plugin for searching French addresses via IGN Geoplateforme (with BAN fallback) and cadastral parcels via IGN APICarto. Features include coordinate placement and CRS conversion, CSV/Excel point import and batch geocoding, buffer creation (metropolitan France and DROM-COM), spatial selection, A4 landscape print layout, spatial bookmarks, multi-format exports (CSV, KML, GeoJSON, memory layer), history tab, and interactive reverse geocoding with Panoramax and Google Street View.
+about=GeoBan France is a QGIS plugin for searching French addresses via IGN Geoplateforme (with BAN fallback) and cadastral parcels via IGN APICarto. Features include synchronized commune/postal-code/INSEE lookup, Google Maps URL coordinate extraction and CRS conversion, CSV/Excel point import and batch geocoding, buffer creation (metropolitan France and DROM-COM), spatial selection, A4 landscape print layout, spatial bookmarks, multi-format exports (CSV, KML, GeoJSON, memory layer), and interactive reverse geocoding with Panoramax and Google Street View.
 tracker=https://github.com/mwjouini/GeoBan-France/issues
 repository=https://github.com/mwjouini/GeoBan-France
 homepage=https://github.com/mwjouini/GeoBan-France
@@ -21,7 +21,8 @@ changelog=Version 1.4.0 :
  - Compatibilité complète QGIS 3.x (Qt5) et QGIS 4.x (Qt6) : QAction, QMetaType/QgsField, QgsWkbTypes, QgsLocatorFilter et niveaux de messages
  - Correction de la gestion des threads (QgsFeedback annulable sans blocage UI, nettoyage complet dans cleanup/reject/unload)
  - Sécurité renforcée : validation HTTPS par liste blanche de domaines, protection contre l'injection CSV (CWE-1236) et texte brut dans les libellés
- - Nouvel onglet Historique, bouton Exporter KML visible, onglet Aide intégré et visionneuse libre Panoramax (IGN/OSM)
+ - Bouton Exporter KML visible, onglet Aide intégré, tous les onglets visibles sans troncature et visionneuse libre Panoramax (IGN/OSM)
+ - Suggestions et remplissage croisé Commune / Code postal / Code INSEE (BAN et Cadastre) via geo.api.gouv.fr et Géoplateforme, et extraction de coordonnées depuis un lien Google Maps
  - Amélioration de l'import CSV/Excel (UTF-8 BOM, CP1252/Latin-1, multi-feuilles Excel) et nouveau mode géocodage d'adresses en lot
  - Calculs métriques et zones tampons adaptés à la métropole et aux DROM-COM, plus gestion des arrondissements Paris/Lyon/Marseille dans APICarto
 

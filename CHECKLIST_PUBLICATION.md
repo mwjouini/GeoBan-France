@@ -10,8 +10,8 @@ Cette checklist doit être vérifiée avant de générer l'archive ZIP finale et
 
 ## 2. Qualité, sécurité et compatibilité multi-QGIS
 - [x] `0` anomalie statique AST (`bare except`, `try/except/pass`, `eval/exec`, `urllib.request.urlopen`, `QVariant` direct).
-- [x] Compatibilité Qt 5 (`PyQt5`) et Qt 6 (`PyQt6`) vérifiée sur QGIS 3.40.5 LTR, 3.44.11 LTR et 4.2.0 (18/18 tests).
-- [x] Validation HTTPS stricte dans [api_client.py](api_client.py) (4 hôtes autorisés, `ManualRedirectPolicy`, contrôle `reply.url()`, absence de secret/clé API codée en dur).
+- [x] Compatibilité Qt 5 (`PyQt5`) et Qt 6 (`PyQt6`) vérifiée sur QGIS 3.40.5 LTR, 3.44.11 LTR et 4.2.0 (19/19 tests).
+- [x] Validation HTTPS stricte dans [api_client.py](api_client.py) (5 hôtes autorisés, `ManualRedirectPolicy`, contrôle `reply.url()`, absence de secret/clé API codée en dur).
 - [x] Export CSV protégé contre l'injection de formules (CWE-1236) et écrit en `utf-8-sig`.
 
 ## 3. Empaquetage ZIP pour `plugins.qgis.org` (à exécuter après feu vert)

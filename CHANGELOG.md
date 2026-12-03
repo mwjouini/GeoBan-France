@@ -8,7 +8,8 @@ Toutes les modifications notables de **GeoBan France** sont documentées dans ce
 - Migration principale vers l'API **IGN Géoplateforme** (`https://data.geopf.fr/geocodage/`) avec repli automatique transparent vers `https://api-adresse.data.gouv.fr/`.
 - Cache mémoire LRU borné (256 entrées, TTL 5 minutes) dans `api_client.py` pour accélérer les requêtes répétées et réduire les risques de HTTP 429.
 - Intégration de la visionneuse libre **Panoramax (IGN / OSM)** dans la barre d'actions, dans l'onglet **Identifier** et via recalage asynchrone (`StreetSnapThread`).
-- Nouvel onglet dédié **Historique** avec bouton « Vider l'historique ».
+- Résolution et suggestions croisées **Commune / Code postal / Code INSEE** (via `geo.api.gouv.fr` + Géoplateforme IGN, `CommuneLookupThread`) dans **BAN (Adresse)** et **IGN (Cadastre)** avec filtrage strict des adresses et parcelles.
+- Extraction directe des coordonnées WGS 84 depuis un **lien Google Maps** (`extract_coords_from_google_maps_url`) dans l'onglet **Coordonnées** avec conversion automatique vers le SCR cible.
 - Nouvel onglet **Aide** intégré directement dans le dialogue.
 - Nouveau mode **Géocodage d'adresses en lot** dans l'onglet **Import** avec barre de progression, annulation `QgsFeedback` et export en couche mémoire `EPSG:4326`.
 - Prise en charge des feuilles Excel multiples (`subLayers()`) dans l'onglet **Import**.
@@ -18,7 +19,7 @@ Toutes les modifications notables de **GeoBan France** sont documentées dans ce
 - Suite de tests automatisés complète `tests/test_geoban_france.py` compatible QGIS 3.x (Qt 5) et QGIS 4.x (Qt 6).
 
 ### Changed
-- Réorganisation logique des 9 onglets et mise sur 2 rangées de la barre d'actions inférieure, rendant le bouton **Exporter KML** visible et accessible.
+- Réorganisation logique des 8 onglets visibles d'un seul coup d'œil (`resize(980, 660)`, `setUsesScrollButtons(False)`, suppression de l'onglet `Historique` inutile) et mise sur 2 rangées de la barre d'actions inférieure, rendant le bouton **Exporter KML** visible et accessible.
 - Remplacement des appels `thread.quit(); thread.wait()` bloquants par un système de canaux asynchrones annulables par `QgsFeedback` et identifiant de requête (`_start_channel_thread`), y compris sur la progression du géocodage en lot (`progress(req_id, current, total)`).
 - Renommage du signal `finished` des `QThread` en `results_ready` pour éviter le masquage du signal natif `QThread.finished()`.
 - Unification du client réseau du filtre Locator (`ban_locator_filter.py`) sur `QgsBlockingNetworkRequest` (respect des proxys et certificats QGIS), lecture du zoom paramétré dans `QSettings` et traduction française des types BAN.
