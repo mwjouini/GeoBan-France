@@ -8,10 +8,3 @@ __pycache__/
 .DS_Store
 *.log
 
-# Ignore local subfolder and version history
-v*/
-GeoBan France*/
-photos/
-geoban_france/
-flight_alert_tracker.py
-symbology-style.db
